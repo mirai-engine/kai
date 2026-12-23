@@ -1,0 +1,90 @@
+package hub
+
+import "core:net"
+import "core:sync"
+import "core:testing"
+import "kai:kai"
+import "kai:kai/authority"
+import "kai:kai/remote"
+import "kai:std/base"
+import "kai:store"
+
+@(test)
+ddc_introductions_prefer_local_addresses :: proc(t:^testing.T) {
+    public:=net.IP4_Address{192,0,2,1}
+    other:=net.IP4_Address{192,0,2,2}
+    local:=kai.ip_of(net.IP4_Address{10,1,2,3})
+    team:=authority.Team{id={0=1},members=make([dynamic]authority.Member,context.temp_allocator)}
+    sv:=Server{slots=make([]Slot,3,context.temp_allocator),
+               ddc_peers=make(map[int]DDC_Peer,context.temp_allocator)}
+    se:=Caller{sv=&sv,c=&kai.Conn{remote={public,7000}},key={0=3}}
+    ask:=DDC_Peer{toolchain={0=1},ip=local,port=9000}
+    for &x,i in sv.slots {
+        key:=kai.Key{0=u8(i+1)}
+        append(&team.members,authority.Member{key=key,role=.Writer})
+        x={open=true,watching=true,watch_team=team.id,outbox=new(Outbox,context.temp_allocator),
+           c=new(kai.Conn,context.temp_allocator)}
+        x.c.peer=key
+        x.c.remote={i==0?other:public,7001+i}
+        sv.ddc_peers[i]={toolchain=ask.toolchain,ip=local,port=u16(8001+i)}
+    }
+    for tc in ([]struct{wan:bool,count:int}{{false,1},{true,2}}) {
+        out:[kai.SOURCES_MAX]kai.Cache_Source
+        n:=ddc_sources(&se,&team,ask,tc.wan,&out)
+        testing.expect_value(t,n,tc.count)
+        testing.expect_value(t,out[0],kai.Cache_Source{{0=2},local,8002,1})
+        if tc.wan {
+            testing.expect_value(t,out[1],kai.Cache_Source{{0=1},kai.ip_of(other),7001,0})
+        } else {testing.expect_value(t,sv.slots[0].outbox.used,0)}
+        testing.expect_value(t,sv.slots[2].outbox.used,0)
+    }
+}
+
+@(test)
+ddc_producers_need_a_live_authorized_watch :: proc(t:^testing.T) {
+    sv:Server
+    if !rig_start(t,&sv,base.test_folder(t,"ddc-auth")) {return}
+    defer server_stop(&sv)
+    a,b:remote.Session
+    for l in ([2]^remote.Session{&a,&b}) {
+        if !testing.expect_value(t,remote.session_open_guest(l,rig_name(&sv)),kai.Error.None) {return}
+    }
+    defer remote.session_close(&a)
+    defer remote.session_close(&b)
+    team:=kai.random_id(kai.Team_Id)
+    tool:=store.Hash{0=1}
+    testing.expect_value(t,remote.team_create(&a,team,"Studio","Alice","A",sv.operator),kai.Error.None)
+    testing.expect_value(t,remote.cache_holds(&a,team,tool),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.cache_holds(&b,team,tool),kai.Error.Unauthorized)
+    out:[kai.SOURCES_MAX]kai.Cache_Source
+    for role in ([3]kai.Role{.Reader,.Writer,.Reader}) {
+        testing.expect_value(t,remote.member_set(&a,team,
+            {key=b.identity.key,role=role,name="Bob",device="B"}),kai.Error.None)
+        if b.held==nil {testing.expect_value(t,remote.watch(&b,team),kai.Error.None)}
+        if role==.Reader {
+            sync.mutex_lock(&sv.lock)
+            testing.expect_value(t,len(sv.ddc_peers),0)
+            sync.mutex_unlock(&sv.lock)
+        }
+        testing.expect_value(t,remote.cache_holds(&b,team,tool),
+                             role==.Reader?kai.Error.Unauthorized:kai.Error.None)
+        n,err:=remote.cache_sources(&a,team,tool,false,&out)
+        testing.expect_value(t,err,kai.Error.None)
+        testing.expect_value(t,n,int(role==.Writer))
+    }
+    secret,te:=remote.token_make(&a,team,{.Cache_Write},"build",3600)
+    testing.expect_value(t,te,kai.Error.None)
+    _,ue:=remote.token_use(&b,team,secret)
+    testing.expect_value(t,ue,kai.Error.None)
+    for scope in ([3]store.Hash{tool,{},tool}) {
+        testing.expect_value(t,remote.cache_holds(&b,team,scope),kai.Error.None)
+        n,err:=remote.cache_sources(&a,team,tool,false,&out)
+        testing.expect_value(t,err,kai.Error.None)
+        testing.expect_value(t,n,int(scope!={}))
+    }
+    testing.expect_value(t,remote.token_drop(&a,team,authority.secret_hash(secret)),kai.Error.None)
+    testing.expect_value(t,remote.cache_holds(&b,team,tool),kai.Error.Unauthorized)
+    sync.mutex_lock(&sv.lock)
+    testing.expect_value(t,len(sv.ddc_peers),0)
+    sync.mutex_unlock(&sv.lock)
+}

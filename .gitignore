@@ -1,0 +1,6 @@
+bin/
+.deps/
+.kai/
+*.o
+*.a
+.DS_Store
