@@ -27,6 +27,12 @@ Parts of Kai are rewrites in Odin of the algorithms of these projects.
   and **imara-diff** (Apache-2.0; © Pascal Kuthe), <https://github.com/pascalkuthe/imara-diff>.
   `std/diff`, the histogram line diff over interned lines and the three-way merge of its hunks,
   altered.
+- **eco** (MIT; © 2026 The Mirai Authors), <https://github.com/mirai-engine/eco>, commit
+  `b5c2487`. `transport`, its `src/transport` with its tests, altered: an endpoint or a connection
+  with no memory to begin is refused, no child process inherits its sockets, a refusal carries a
+  code of the application (the one addition to the wire), datagrams keep room for the extension,
+  messages may be ordered, a coordinator may end a relay, and the congestion control allows for
+  jitter.
 - **Lore** (MIT; © 2026 Epic Games, Inc.), <https://github.com/EpicGames/lore>.
   The streaming windows of the chunker of `store/chunk.odin`, and the reservation of a range of a
   pack under its lock, written outside it, a failed write giving its range back unless another

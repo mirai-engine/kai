@@ -14,7 +14,7 @@ for argument in "$@"; do
     esac
 done
 if [ -z "$packages" ]; then
-    packages=$(find kai std store tools -name '*_test.odin' -exec dirname {} \; | sort -u)
+    packages=$(find transport kai std store tools -name '*_test.odin' -exec dirname {} \; | sort -u)
 fi
 
 odin_find

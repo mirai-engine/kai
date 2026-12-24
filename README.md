@@ -15,9 +15,9 @@ one executable written in [Odin](https://odin-lang.org).
   refuses a publish that changes a path someone else locked.
 - **A server you can host.** `kai serve` holds teams, roles, repositories, shared branches, invites,
   tokens and a build cache in one folder.
-- **Private and signed.** Connections use Noise NNhfs with hybrid X25519 and ML-KEM-768 against
-  later decryption by a quantum computer, the server's key is pinned, and every commit is signed
-  with Ed25519.
+- **Private and signed.** Connections run over UDP with Noise IK and ML-KEM-768 against later
+  decryption by a quantum computer, the server's key is pinned, and every commit is signed with
+  Ed25519.
 
 Local commits, branches, merges and undo need no server.
 
