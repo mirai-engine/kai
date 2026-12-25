@@ -25,7 +25,7 @@ import "kai:transport"
 // Any thread may use a Conn. The lock of a link is the innermost one: nothing
 // that runs under it takes another.
 
-PROTOCOL :: "kai/24" // what both ends must agree on: every change of a message moves it
+PROTOCOL :: "kai/25" // what both ends must agree on: every change of a message moves it
 
 LINK_STREAMS :: 16              // connections between two machines at once
 LINK_STREAM_BYTES :: 64<<10     // bytes one may always hold each way, however little the others leave
@@ -402,20 +402,15 @@ conn_dial :: proc(address:string,identity:Identity,expect:Key,cancel:^bool=nil,w
     peer,valid:=transport.identity_key(transport.Key(expect))
     if !valid {return nil,.Invalid_Argument}
     ends:=time.tick_add(time.tick_now(),within>0?within:DIAL_SECONDS*time.Second)
-    // Both families at once: the first that answers is it. A socket on every
-    // address may be given a port that a server of this very machine has on
-    // its loopback alone, which would take the answers: to a server there, the
-    // socket is on the loopback too.
-    ep4,ep6,re:=net.resolve(address)
-    if re!=nil {return nil,.Unreachable}
+    // Both families at once: the first that answers is it.
+    ip4,ip6,resolved:=transport.address_resolve(address)
+    if !resolved {return nil,.Unreachable}
     addresses:[2]transport.Address
     count:=0
-    bind:transport.Address
-    for e in ([2]net.Endpoint{ep4,ep6}) {
-        if e.address==nil {continue}
-        addresses[count]=transport.address_from_endpoint(e)
+    for a in ([2]transport.Address{ip4,ip6}) {
+        if a.kind==.None {continue}
+        addresses[count]=a
         count+=1
-        if ip_loopback(ip_of(e.address)) {bind=transport.address_from_endpoint({e.address,0})}
     }
     u,me:=new(Link)
     if me!=nil {return nil,.Out_Of_Memory}
@@ -423,7 +418,7 @@ conn_dial :: proc(address:string,identity:Identity,expect:Key,cancel:^bool=nil,w
     defer crypto.zero_explicit(&pair,size_of(pair))
     signed:bool
     u.claim,signed=transport.identity_sign(transport.Key(identity.seed),pair.public,PROTOCOL)
-    bound:=count==1 && bind.kind!=.None?transport.udp_open(&u.socket,bind):transport.udp_open_any(&u.socket,0)
+    bound:=dial_socket(&u.socket,addresses[:count])
     if count==0 || !signed || !bound {
         transport.udp_close(&u.socket)
         free(u)
@@ -443,6 +438,35 @@ conn_dial :: proc(address:string,identity:Identity,expect:Key,cancel:^bool=nil,w
     }
     if c==nil {link_free(u)}
     return
+}
+
+// Opens the socket a dial of addresses goes from. One on every address may be
+// given a port that a server of this very machine has on its loopback alone,
+// which would take the answers: to one address of the loopback the socket is on
+// that address, and to a name that is in both families (localhost), which one
+// address does not reach, on another port than the server's.
+@(private)
+dial_socket :: proc(socket:^transport.Udp,addresses:[]transport.Address) -> bool {
+    if len(addresses)==0 {return false}
+    loopback :: proc(a:transport.Address) -> bool {
+        e,_:=transport.address_to_endpoint(a)
+        return ip_loopback(ip_of(e.address))
+    }
+    if len(addresses)==1 && loopback(addresses[0]) {
+        on:=addresses[0]
+        on.port=0
+        return transport.udp_open(socket,on)
+    }
+    if !transport.udp_open_any(socket,0) {return false}
+    for a in addresses {
+        if !loopback(a) || socket.address.port!=a.port {continue}
+        // The other socket holds the port while the system chooses again.
+        taken:=socket^
+        opened:=transport.udp_open_any(socket,0)
+        transport.udp_close(&taken)
+        return opened
+    }
+    return true
 }
 
 // One more connection to where c goes, for the same device: another stream, with no handshake.
@@ -622,7 +646,9 @@ link_take :: proc(
         if begun^!={} {
             if time.tick_since(begun^)>SEND_SECONDS*time.Second {return false}
         } else if wait>0?time.tick_since(started)>wait:stop==nil && c.patience>0 && time.tick_since(started)>=c.patience {return false}
-        sync.cond_wait_with_timeout(&c.ready,&u.lock,c.patience>0?c.patience:LINK_TICK)
+        slice:=c.patience>0?c.patience:LINK_TICK
+        if wait>0 && begun^=={} {slice=clamp(wait-time.tick_since(started),time.Millisecond,slice)}
+        sync.cond_wait_with_timeout(&c.ready,&u.lock,slice)
     }
     return true
 }

@@ -162,6 +162,8 @@ an_introduction_lasts_as_long_as_guest_and_host_may_meet :: proc(t:^testing.T) {
     join(t,x,g,guest)
     testing.expect(t,met(x,host,guest))
     testing.expect_value(t,remote.watch(other,team),kai.Error.None)
+    // Read now, so the next one of this member is of its connection's end.
+    testing.expect(t,presence_event(h,x.ben.identity.key))
     join(t,x,other,second)
     testing.expect(t,met(x,host,guest,second))
     // It joins again from another node, which takes the place of the first.
@@ -181,7 +183,10 @@ an_introduction_lasts_as_long_as_guest_and_host_may_meet :: proc(t:^testing.T) {
     testing.expect_value(t,remote.member_remove(h,team,x.cai.identity.key),kai.Error.None)
     testing.expect(t,met(x,host,second),"who left the team is let go")
     remote.session_close(other)
-    if testing.expect(t,presence_event(h,x.ben.identity.key)) {testing.expect(t,met(x,host),"and whose connection ended")}
+    // The first event may still be of its arrival.
+    left:=false
+    for !left && presence_event(h,x.ben.identity.key) {left=met(x,host)}
+    testing.expect(t,left,"and whose connection ended")
     // A host that opens on another node is another session.
     if !live_device_again(t,&x.ben,&x.sv) {return}
     testing.expect_value(t,remote.watch(other,team),kai.Error.None)
