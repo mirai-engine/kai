@@ -192,7 +192,9 @@ Local passkeys require `http://localhost:<port>`. Opening the app at
 
 ### Sign in and pair devices
 
-Choose **Iniciar sesión → Crear cuenta** to register a passkey. Save the one-time
+Choose **Crear cuenta** to register a passkey. For signup and sign-in, Kai
+suggests the local authenticator (Touch ID or Windows Hello). The browser
+decides which methods to offer and can still use external keys. Save the one-time
 128-bit recovery code offline. **Recuperar cuenta** replaces all previous passkeys,
 ends all web sessions and issues a new recovery code. Native keys remain paired.
 In **Cuenta y seguridad**, you can generate or replace a recovery code, close
@@ -201,8 +203,10 @@ one active credential. Credential changes and pairing approvals require a
 passkey login or a CLI token redeemed within the last ten minutes. The server
 stores passkey public keys and a `recovery_hash` in the user document.
 
-Choose **Entrar desde otro dispositivo** to display a QR and an eight-character
-code. Scan the QR on a signed-in device, or enter the code in **Cuenta y seguridad**.
+For an existing account, choose **Escanear QR desde tu celular (sin Bluetooth)**
+to display a QR and an eight-character code. This opens Kai's own approval
+page and needs no Bluetooth. Scan the QR on a signed-in device, or enter
+the code in **Cuenta y seguridad**.
 Check the requesting device and matching code before authorizing it. The request
 expires after ten minutes. For approval URLs over 78 bytes, use the manual code.
 Revoking the approving device or passkey also ends the browser session.
