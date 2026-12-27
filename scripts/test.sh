@@ -26,6 +26,10 @@ trap 'exit 130' INT TERM
 export HOME="$scratch"
 unset KAI_HOME KAI_SERVER KAI_TOKEN XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME
 
+# Darwin can retain a full allocation round in libmalloc's large-block
+# cache. Keep freed blocks out of tests that measure the process footprint.
+if [ "$(uname -s)" = Darwin ]; then export MallocLargeCache=0; fi
+
 failed=
 for package in $packages; do
     echo "== $package"

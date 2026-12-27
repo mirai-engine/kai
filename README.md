@@ -7,15 +7,15 @@ one executable written in [Odin](https://odin-lang.org).
   compressed, so an edit stores and sends only the chunks that changed.
 - **No staging and no lost work.** Your changes are a commit of their own, `@`. Every operation can
   be undone and redone: `kai undo`, `kai redo`.
-- **Conflicts do not block.** A conflict is a value in the tree: commit, switch and publish go on,
+- **Conflicts do not block.** A conflict is a value in the tree: commit, switch and push go on,
   and `kai resolve` settles it when you choose.
 - **Renames keep identity.** Each file has a `File_Id`, so a rename on one side merges with an edit
   on the other.
 - **Locks the server enforces.** `kai lock` takes a file that cannot be merged, and the server
-  refuses a publish that changes a path someone else locked.
-- **A server you can host.** `kai serve` holds teams, roles, repositories, shared branches, invites,
-  tokens and a build cache in one folder.
-- **Private and signed.** Connections run over UDP with Noise IK and ML-KEM-768 against later
+  refuses a push that changes a path someone else locked.
+- **A server you can host.** `kai serve` holds accounts, teams, repositories, proposals and
+  a build cache in one folder. Add `--http` to serve the web app and API.
+- **Private and signed.** CLI connections run over UDP with Noise IK and ML-KEM-768 against later
   decryption by a quantum computer, the server's key is pinned, and every commit is signed with
   Ed25519.
 
@@ -50,36 +50,184 @@ kai undo                      # takes the merge back
 ```
 
 `kai help` lists every command, and `kai <command> --help` its forms. `status`, `diff`, `log`,
-`commit`, `branch`, `publish`, `pull` and others take `--json`.
+`commit`, `branch`, `push`, `pull` and others take `--json`.
 
-## Share it
-
-Run a server. It prints its address with its public key, and the operator secret that creates teams:
-
-```sh
-kai serve --root /var/lib/kai --public kai.example.com:7350
-```
-
-Create a team, publish the project and invite someone:
+`kai branch` lists each local branch once. In a linked workspace it shows how
+each tip compares with the server and lists remote-only branches below. Use a
+plain name for the local tip or append `@remote` to select the server tip in
+`diff`, `merge`, `restore` or `switch`.
 
 ```sh
-kai team me ana laptop
-kai team new Studio --server kai.example.com:7350#<key> --operator <secret>
-kai publish -m "First version" --team Studio
-kai team invite Studio --role writer --name ben
+kai diff new-door@remote
+kai branch new-door --remote --protect
+kai branch new-door --remote --unprotect
+kai branch new-door --remote --remove
 ```
 
-They join and take the project:
+Omit `--remote` to change the local branch. Only remote removal accepts
+`--force`, which can discard work outside main. Unprotect a branch before
+removing it from the server.
+
+## Connect a device
 
 ```sh
-kai join <invite>
-kai clone Studio my-project
-kai lock art/hero.psd         # before an edit nobody could merge
-kai publish -m "New hero"
+kai login --handle ana --name "Ana Torres" --device laptop
+kai whoami
+kai login --link                 # get a single-use device code, valid for 10 minutes
+kai login ABCD-EFGH --device pc  # run on the second device with the actual code
 ```
 
-Without `--server`, `kai team new` uses the default server, `kai.mirai.net.ar`. `KAI_SERVER` names
-another. With the server stopped, `kai serve --verify --root <folder>` checks all it holds.
+Kai uses the pinned default server at `kai.mirai.net.ar`. To select your host, pass
+`--server 'host:7350#key'` to `login` or `join`. Set `KAI_SERVER` to change the default.
+A pairing code links a new device to your account. A repository or team invitation
+grants access to a separate account.
+
+## Share a project
+
+```sh
+cd my-project
+kai push                          # first push creates a personal, private repository
+kai push -m "New hero"            # commit changes and push the current branch
+kai pull                          # bring in changes from the server
+kai members add @ben --role writer
+kai members invite --role reader --days 3 --uses 2 --label "Playtest"
+kai members invites
+kai members revoke <id>
+kai members remove @ben
+```
+
+Both `members add` and `members invite` accept `reader`, `writer` (the default)
+and `admin`. Invitations allow one use by default. Use `--uses 0` for unlimited
+uses until expiry or revocation.
+
+On a collaborator's machine, use the invitation code or an HTTPS or HTTP invite
+link. A valid invitation can create an account on a closed host.
+
+```sh
+kai join ABCD-EFGH-JKLM --handle ben
+kai clone ana/my-project
+cd my-project
+kai lock art/hero.psd             # a writer reserves the path before editing
+kai lock art/hero.psd --release
+```
+
+Use `kai access` to inspect ownership and visibility. Before `kai access public`
+succeeds, the server checks branch and open proposal history for filenames that
+suggest credentials. There is no `kai access --force` override. Deleting a file in
+a later commit still leaves it in history. `kai access private` restricts subsequent
+reads. Use `kai push --public` for a new public project.
+
+The scanner allows the exact template filenames `.env.example`, `.env.sample`,
+`.env.template` and `.env.dist` at any depth, ignoring case. It still blocks
+`.env`, `.env.local`, `.env.production`, `credentials.json`, `*.pem` and `*.key`.
+The default `.kaiignore` excludes `.env.*` independently. Review the contents of
+any templates before tracking them because the scanner only checks names.
+
+```sh
+kai team new studio "Studio"
+kai access transfer studio
+kai team invite studio --role writer --days 7
+kai team stats studio
+kai access transfer personal
+```
+
+Use `kai push --team studio` on the first push to start under team ownership.
+Transferring a repository requires admin rights on both owners. A repository
+admin grant alone does not authorize a transfer.
+
+## Work across machines
+
+```sh
+kai branch lighting --cow         # open a separate workspace for this branch
+kai push --wip                    # save work in progress without moving a shared branch
+kai pull --wip laptop             # on another device, resume the laptop copy
+kai log --backups                 # inspect unpushed commits backed up on the server
+kai clean --remote <id>           # retire a specific backup
+```
+
+`kai clean --remote` without an ID retires all eligible backups for this device.
+Use `kai commit --offline` for local work while disconnected.
+
+## Review a change
+
+A proposal can start as a task and collect competing solutions. Use the number
+printed by `new` in place of `1`. Submit the commit you want reviewed from the CLI.
+
+```sh
+kai proposal new -m "Improve lighting" --body "Keep the scene readable" --target main
+kai proposal submit 1 -m "Softer shadows"
+kai proposal list --open
+kai proposal show 1
+kai proposal checkout 1/1
+kai proposal comment 1 --solution 1 --file scene.gd --line 12 -m "Check this value"
+kai proposal review 1/1 --approve
+kai proposal merge 1/1
+```
+
+`kai proposal submit 1 --solution 1` updates an existing solution. A writer can
+fast-forward the target to the winner. Other open solutions close automatically.
+Use `kai proposal close 1` to end the discussion without merging.
+
+## Host Kai and the web app
+
+```sh
+kai serve --root /var/lib/kai --public kai.example.com:7350 \
+  --http 127.0.0.1:8080 --http-public https://kai.example.com
+```
+
+The server prints its pinned UDP address and a private operator secret. Keep the
+secret on the operator's machine. For the first account on a closed server, use
+`kai login --server 'host:7350#key' --operator <secret> --handle ana`. Use `--open`
+on the server to allow registration without an invitation.
+
+HTTP is optional. Bind to loopback behind an HTTPS proxy, forward
+`X-Forwarded-Proto: https`, disable buffering for `/api/v1/events`, and exclude
+login query strings from access logs. The binary serves the SPA and JSON API
+directly. With the server stopped, `kai serve --verify --root /var/lib/kai` checks
+the stored data.
+
+```sh
+kai login --web
+kai login --web --json            # token and URL for a browser integration
+```
+
+Open the printed URL within five minutes. Without `--http-public`, open the site
+and paste the token into **Iniciar sesión**. Each token works once. The browser
+session expires after seven days or when you sign out, revoke the device or
+restart the server. Public visitors can browse code and review history. Members
+can also see private files on main and manage access according to their role.
+The web app supports proposal discussions, comparisons, reviews, merges and locks.
+
+Choose **Nuevo repositorio** to create a private or public repository under your
+account or a team you administer. You can clone it immediately, or run the setup
+command in a project folder with the same name. For a personal private repository,
+use `kai init && kai push`. For a team or public repository, the page includes
+`--team <handle>` or `--public` as needed.
+
+The [HTTP API](docs/FORMAT.md) accepts `POST /api/v1/repos` with a name, optional
+owner (default `personal`) and visibility (default `private`). It returns 201 and
+a clone command. `PATCH /api/v1/repos/:owner/:name/access` applies the same
+server check as the CLI and rejects the `force` field. Both calls require a
+session cookie and `X-Kai-Requested: 1`.
+
+## Share files with repository members
+
+```sh
+kai private add .env
+kai private add 'secrets/**'
+kai private list --json
+kai push
+```
+
+The patterns in `.kaiprivate` are public. Members get matching files on clone and pull, and writers
+share changes on push. An explicit private match takes precedence over a matching `.kaiignore` rule,
+including the default for `.env`. To keep a file on your machine alone, leave it in `.kaiignore`
+and remove any matching private rule with `kai private remove <pattern>`.
+
+Private files have one shared history across branches. Switching branches leaves them in place.
+If two members change the same line, edit the conflict markers and push again. The server stores
+these files separately and can read their contents. Adding a rule leaves earlier
+versions in public history.
 
 ## What it keeps where
 
