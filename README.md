@@ -30,6 +30,7 @@ scripts/build.sh --release                         # bin/kai
 scripts/build.sh --release --target linux_arm64    # bin/kai-linux-arm64, one static file; needs ld.lld
 scripts/test.sh                                    # every package, with a HOME of its own
 scripts/test.sh store kai/hub                      # some of them
+node --test kai/hub/web_app_test.mjs               # optional SPA tests with Node.js
 ```
 
 `ODIN=/path/to/odin` names a compiler that is not in `PATH`. The sources also have a Windows port,
@@ -176,26 +177,52 @@ kai serve --root /var/lib/kai --public kai.example.com:7350 \
 ```
 
 The server prints its pinned UDP address and a private operator secret. Keep the
-secret on the operator's machine. For the first account on a closed server, use
-`kai login --server 'host:7350#key' --operator <secret> --handle ana`. Use `--open`
-on the server to allow registration without an invitation.
+secret on the operator's machine. Closed servers accept new accounts with a live
+invitation or the operator secret. Use `--open` for public signup, limited to
+three successful registrations per address per rolling day across HTTP and UDP.
 
-HTTP is optional. Bind to loopback behind an HTTPS proxy, forward
-`X-Forwarded-Proto: https`, disable buffering for `/api/v1/events`, and exclude
-login query strings from access logs. The binary serves the SPA and JSON API
-directly. With the server stopped, `kai serve --verify --root /var/lib/kai` checks
-the stored data.
+HTTP is optional. Set `--http-public` to the exact browser origin with a lowercase
+hostname. Omit default ports. Bind to loopback behind an HTTPS proxy,
+forward `X-Forwarded-Proto: https`, and disable buffering for `/api/v1/events`.
+Configure the proxy to overwrite `X-Real-IP` with the client address. Kai uses it
+for rate limits only with `--http-public` and a peer of `127.0.0.1` or `::1`.
+Local passkeys require `http://localhost:<port>`. Opening the app at
+`127.0.0.1` won't work for passkeys. With the server stopped,
+`kai serve --verify --root /var/lib/kai` checks stored data.
+
+### Sign in and pair devices
+
+Choose **Iniciar sesión → Crear cuenta** to register a passkey. Save the one-time
+128-bit recovery code offline. **Recuperar cuenta** replaces all previous passkeys,
+ends all web sessions and issues a new recovery code. Native keys remain paired.
+In **Cuenta y seguridad**, you can generate or replace a recovery code, close
+other web sessions, add a passkey or revoke a passkey or device. Keep at least
+one active credential. Credential changes and pairing approvals require a
+passkey login or a CLI token redeemed within the last ten minutes. The server
+stores passkey public keys and a `recovery_hash` in the user document.
+
+Choose **Entrar desde otro dispositivo** to display a QR and an eight-character
+code. Scan the QR on a signed-in device, or enter the code in **Cuenta y seguridad**.
+Check the requesting device and matching code before authorizing it. The request
+expires after ten minutes. For approval URLs over 78 bytes, use the manual code.
+Revoking the approving device or passkey also ends the browser session.
+Native apps also prove possession of their Ed25519 key and receive the pinned UDP
+address from `--public`. See the [authentication API](docs/FORMAT.md#http-api-v1)
+for `/api/v1/auth/register/*`, `login/*`, `device/*`, `passkeys` and `devices`.
+
+For a CLI or agent integration, run
 
 ```sh
 kai login --web
 kai login --web --json            # token and URL for a browser integration
 ```
 
-Open the printed URL within five minutes. Without `--http-public`, open the site
-and paste the token into **Iniciar sesión**. Each token works once. The browser
-session expires after seven days or when you sign out, revoke the device or
-restart the server. Public visitors can browse code and review history. Members
-can also see private files on main and manage access according to their role.
+Open `<origin>/#token=<token>` within **60 seconds**. The browser removes the
+fragment and redeems the single-use `Web_Token` via `POST /api/v1/auth/redeem`.
+Without `--http-public`, paste the token under **Iniciar sesión → Token de CLI**.
+Sessions expire after seven days, logout, server restart, recovery or revocation
+of their source credential. Public visitors can browse code and review history.
+Members can see private files on main and manage access according to their role.
 The web app supports proposal discussions, comparisons, reviews, merges and locks.
 
 Choose **Nuevo repositorio** to create a private or public repository under your
