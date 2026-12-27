@@ -72,15 +72,25 @@ removing it from the server.
 ## Connect a device
 
 ```sh
-kai login --handle ana --name "Ana Torres" --device laptop
+kai login --handle ana --name "Ana Torres" --device laptop   # create an account
 kai whoami
-kai login --link                 # get a single-use device code, valid for 10 minutes
-kai login ABCD-EFGH --device pc  # run on the second device with the actual code
+kai pair --device pc             # on a second device: shows a code, valid for 10 minutes
+kai approve ABCD-EFGH            # on the first one, with the actual code
 ```
 
+Creating an account prints a 128-bit recovery code once. Keep it offline: it gives
+the account back, with a new passkey in the web app, if you lose every device.
+`kai login` without a handle signs in again on a linked device, and asks to join an
+account like `kai pair` on a new one. A server with a web app also gets you a link
+that approves the device in one click from a signed-in browser.
+
+A handle has 3 to 24 letters, digits, `-` or `_` and starts with a letter. Words
+like `admin`, `root` or `kai` are [reserved](docs/FORMAT.md#authority-v2). Without
+`--handle`, Kai takes your system user name, or `user-xxxxxxxx` when it is not valid.
+
 Kai uses the pinned default server at `kai.mirai.net.ar`. To select your host, pass
-`--server 'host:7350#key'` to `login` or `join`. Set `KAI_SERVER` to change the default.
-A pairing code links a new device to your account. A repository or team invitation
+`--server 'host:7350#key'` to `login`, `pair` or `join`. Set `KAI_SERVER` to change the default.
+Pairing links a new device to your account. A repository or team invitation
 grants access to a separate account.
 
 ## Share a project
@@ -185,7 +195,8 @@ HTTP is optional. Set `--http-public` to the exact browser origin with a lowerca
 hostname. Omit default ports. Bind to loopback behind an HTTPS proxy,
 forward `X-Forwarded-Proto: https`, and disable buffering for `/api/v1/events`.
 Configure the proxy to overwrite `X-Real-IP` with the client address. Kai uses it
-for rate limits only with `--http-public` and a peer of `127.0.0.1` or `::1`.
+only with `--http-public` and a peer of `127.0.0.1` or `::1`, for rate limits and to
+tell whether a device to pair is on the network of the browser that approves it.
 Local passkeys require `http://localhost:<port>`. Opening the app at
 `127.0.0.1` won't work for passkeys. With the server stopped,
 `kai serve --verify --root /var/lib/kai` checks stored data.
@@ -196,23 +207,49 @@ Choose **Crear cuenta** to register a passkey. For signup and sign-in, Kai
 suggests the local authenticator (Touch ID or Windows Hello). The browser
 decides which methods to offer and can still use external keys. Save the one-time
 128-bit recovery code offline. **Recuperar cuenta** replaces all previous passkeys,
-ends all web sessions and issues a new recovery code. Native keys remain paired.
+unlinks Google, ends all web sessions and issues a new recovery code. Native keys remain paired.
 In **Cuenta y seguridad**, you can generate or replace a recovery code, close
 other web sessions, add a passkey or revoke a passkey or device. Keep at least
 one active credential. Credential changes and pairing approvals require a
-passkey login or a CLI token redeemed within the last ten minutes. The server
+passkey login or a CLI token redeemed within the last ten minutes. A Google login
+within that window also qualifies while the account has no passkeys. The server
 stores passkey public keys and a `recovery_hash` in the user document.
 
-For an existing account, choose **Escanear QR desde tu celular (sin Bluetooth)**
-to display a QR and an eight-character code. This opens Kai's own approval
-page and needs no Bluetooth. Scan the QR on a signed-in device, or enter
-the code in **Cuenta y seguridad**.
-Check the requesting device and matching code before authorizing it. The request
-expires after ten minutes. For approval URLs over 78 bytes, use the manual code.
-Revoking the approving device or passkey also ends the browser session.
-Native apps also prove possession of their Ed25519 key and receive the pinned UDP
-address from `--public`. See the [authentication API](docs/FORMAT.md#http-api-v1)
-for `/api/v1/auth/register/*`, `login/*`, `device/*`, `passkeys` and `devices`.
+To link a device, run `kai pair` on it, or start from a native app. Open the link it
+shows in a signed-in browser, or enter its code in **Cuenta y seguridad**. If the
+request comes from another network than the browser, type the code from the
+device's screen: a link someone sent you is not enough to let their device in.
+The request expires after ten minutes. `kai approve <code>` does the same with
+no browser. See [Pairing](docs/FORMAT.md#pairing) for the protocol and the
+[authentication API](docs/FORMAT.md#http-api-v1) for `/api/v1/auth/register/*`,
+`login/*`, `device/*`, `passkeys` and `devices`.
+
+#### Optional Google sign-in
+
+Register an OAuth web client with Google. Set the authorized redirect URI to
+`<http-public>/api/v1/auth/google/callback`, for example
+`https://kai.example.com/api/v1/auth/google/callback`. Supply
+`KAI_GOOGLE_CLIENT_ID` and `KAI_GOOGLE_CLIENT_SECRET` in the server environment
+and ensure `curl` is on its PATH. Without either value or `--http-public`, the
+buttons stay hidden and the Google routes return 404.
+
+**Continuar con Google** starts OpenID Connect (OIDC) with PKCE. Kai requests
+only `openid` and keeps a hash of the Google subject. It never saves Google
+email, profile data or tokens. The server exchanges the code directly with
+Google over HTTPS and checks the browser cookie, state, nonce, issuer, audience
+and expiry. The [Google API contract](docs/FORMAT.md#google-sign-in) covers
+`POST /api/v1/auth/google/start`, `GET /api/v1/auth/google/callback`,
+`POST /api/v1/auth/google/finish` and `DELETE /api/v1/auth/google`.
+
+An unrecognized Google account can pick a new handle under the same signup
+rules as passkeys. No recovery code is issued on Google signup. Add a passkey
+and generate a recovery code in **Cuenta y seguridad**. Existing users can
+choose **Ya tengo cuenta Kai**, sign in with a passkey or CLI token and confirm
+the handle, or link Google directly from their account settings. Unlinking
+ends Google sessions and requires another active credential. Existing links
+work even when public signup is closed.
+
+#### CLI tokens
 
 For a CLI or agent integration, run
 
@@ -222,7 +259,8 @@ kai login --web --json            # token and URL for a browser integration
 ```
 
 Open `<origin>/#token=<token>` within **60 seconds**. The browser removes the
-fragment and redeems the single-use `Web_Token` via `POST /api/v1/auth/redeem`.
+fragment, shows which account the link opens and signs in once you confirm. It
+redeems the single-use `Web_Token` via `POST /api/v1/auth/redeem`.
 Without `--http-public`, paste the token under **Iniciar sesión → Token de CLI**.
 Sessions expire after seven days, logout, server restart, recovery or revocation
 of their source credential. Public visitors can browse code and review history.
