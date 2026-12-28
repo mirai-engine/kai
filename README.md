@@ -341,5 +341,10 @@ first, and compiles them over its own `std/`.
 
 ## License
 
-[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. See
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the work of others it includes.
+Kai is licensed under [Apache-2.0](LICENSE) with the following exceptions.
+
+- The data compressor in [std/compressor/data](std/compressor/data/LICENSE) uses MPL-2.0.
+- The Kai Hub server in [kai/hub](kai/hub/LICENSE) uses AGPL-3.0.
+
+See [NOTICE](NOTICE) for attribution and [third-party notices](THIRD_PARTY_NOTICES.md)
+for the licenses of included third-party work.
