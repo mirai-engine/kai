@@ -23,7 +23,7 @@ Local commits, branches, merges and undo need no server.
 
 ## Build
 
-Install Odin `dev-2026-12` and a C compiler (for SQLite). Then, on macOS or Linux:
+Install Odin `dev-2026-12a`. Kai is Odin alone, with no C to compile. Then, on macOS or Linux:
 
 ```sh
 scripts/build.sh --release                         # bin/kai
@@ -72,24 +72,29 @@ removing it from the server.
 ## Connect a device
 
 ```sh
-kai login --handle ana --name "Ana Torres" --device laptop   # create an account
+kai signup --handle ana --name "Ana Torres" --device laptop   # create an account
 kai whoami
-kai pair --device pc             # on a second device: shows a code, valid for 10 minutes
+kai login --device pc            # on a second device: shows a code, valid for 10 minutes
 kai approve ABCD-EFGH            # on the first one, with the actual code
 ```
 
 Creating an account prints a 128-bit recovery code once. Keep it offline: it gives
 the account back, with a new passkey in the web app, if you lose every device.
-`kai login` without a handle signs in again on a linked device, and asks to join an
-account like `kai pair` on a new one. A server with a web app also gets you a link
-that approves the device in one click from a signed-in browser.
+It needs an interactive terminal, so the code never reaches a log. Only `kai signup`,
+and `kai join --handle <name>` with an invitation, create an account. `kai push`
+never does.
+
+`kai login` signs in again on a linked device, and asks to join an account on a new
+one. A server with a web app also gets you a link that approves the device in one
+click from a signed-in browser. On a desktop terminal, `kai login` opens it for you.
 
 A handle has 3 to 24 letters, digits, `-` or `_` and starts with a letter. Words
-like `admin`, `root` or `kai` are [reserved](docs/FORMAT.md#authority-v2). Without
-`--handle`, Kai takes your system user name, or `user-xxxxxxxx` when it is not valid.
+like `admin`, `root` or `kai` are [reserved](docs/FORMAT.md#authority-v2). An
+account made by an invitation has no recovery code until you generate one in
+**Cuenta y seguridad** on the web.
 
 Kai uses the pinned default server at `kai.mirai.net.ar`. To select your host, pass
-`--server 'host:7350#key'` to `login`, `pair` or `join`. Set `KAI_SERVER` to change the default.
+`--server 'host:7350#key'` to `signup`, `login` or `join`. Set `KAI_SERVER` to change the default.
 Pairing links a new device to your account. A repository or team invitation
 grants access to a separate account.
 
@@ -157,7 +162,8 @@ kai clean --remote <id>           # retire a specific backup
 ```
 
 `kai clean --remote` without an ID retires all eligible backups for this device.
-Use `kai commit --offline` for local work while disconnected.
+A commit made while the server is away stands on this machine, and its backup goes up with the next
+commit or push.
 
 ## Review a change
 
@@ -201,6 +207,11 @@ Local passkeys require `http://localhost:<port>`. Opening the app at
 `127.0.0.1` won't work for passkeys. With the server stopped,
 `kai serve --verify --root /var/lib/kai` checks stored data.
 
+To keep what repositories hold in an S3 or R2 bucket, add `--s3-endpoint https://<host>` and
+`--s3-bucket <name>`, or set `KAI_S3_ENDPOINT` and `KAI_S3_BUCKET`. The keys come only from
+`KAI_S3_ACCESS_KEY_ID` and `KAI_S3_SECRET_ACCESS_KEY` in the environment of the server, which needs
+`curl` on its PATH. Objects go under the prefix `kai`, or the one `--s3-prefix` gives.
+
 ### Sign in and pair devices
 
 Choose **Crear cuenta** to register a passkey. For signup and sign-in, Kai
@@ -215,7 +226,7 @@ passkey login or a CLI token redeemed within the last ten minutes. A Google logi
 within that window also qualifies while the account has no passkeys. The server
 stores passkey public keys and a `recovery_hash` in the user document.
 
-To link a device, run `kai pair` on it, or start from a native app. Open the link it
+To link a device, run `kai login` on it, or start from a native app. Open the link it
 shows in a signed-in browser, or enter its code in **Cuenta y seguridad**. If the
 request comes from another network than the browser, type the code from the
 device's screen: a link someone sent you is not enough to let their device in.
@@ -304,7 +315,7 @@ versions in public history.
 | --- | --- |
 | `.kai/` in a workspace | The state of that workspace. It is never versioned. |
 | `.kaiignore` in a workspace | The paths left out of it. |
-| `~/.kai/store` | The commits and contents of this machine, and its key. `KAI_HOME` replaces `~/.kai`. |
+| `~/.kai/store` | The commits and contents of this machine, and its key, shared with Mirai. `KAI_HOME` replaces `~/.kai`. |
 
 From v1.0 on, a newer Kai reads every older commit and store. Both ends of a connection need the
 same wire version. [docs/FORMAT.md](docs/FORMAT.md) has the formats and the contract.
@@ -323,7 +334,10 @@ same wire version. [docs/FORMAT.md](docs/FORMAT.md) has the formats and the cont
 
 Packages import each other through the collection `kai:`, as `-collection:kai=.` sets. A program can
 embed Kai through `client.Host` (what it knows of its projects) and `hub.Extension` (services it adds
-to the server). The [Mirai](https://github.com/mirai-engine/mirai) engine, where Kai began, does.
+to the server); `Host.program` is the name messages give its commands. The
+[Mirai](https://github.com/mirai-engine/mirai) engine, where Kai began, does: it holds a copy of
+`kai/`, `store/` and `transport/` at one commit of this repository, where every change to them lands
+first, and compiles them over its own `std/`.
 
 ## License
 

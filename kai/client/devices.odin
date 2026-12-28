@@ -66,7 +66,7 @@ own_target :: proc(p:^Project,t:^remote.Machine,wip:bool) -> (at:vcs.Revision,na
         target:=wip?x.wip:x.target
         if target=={} {continue}
         at,name=target,x.device
-        append(&choices,fmt.tprintf("%s pull %s%s",vcs.PROGRAM,wip?"--wip ":"",name))
+        append(&choices,fmt.tprintf("kai pull %s%s",wip?"--wip ":"",name))
     }
     if len(choices)>1 {
         t.why=fmt.tprintf("several devices have work: choose %s",strings.join(choices[:]," or ",context.temp_allocator))

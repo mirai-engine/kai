@@ -58,9 +58,7 @@ a_list_matches_names_paths_folders_and_stars :: proc(t:^testing.T) {
         // The list itself is never left out; what no workspace versions always is.
         {".*",".kaiignore",false,false},
         {".*","sub/.kaiignore",false,true},
-        {"",".mirai/gen/world.odin",false,true},
-        {"",".MIRAI",true,true},
-        {"","game/.mirai",true,false},
+        {"",".mirai/gen/world.odin",false,false},
         {"",".kai",true,true},
         {"",".KAI/workspace",false,true},
         {"","plugins/inner/.Kai/lock",false,true},
@@ -83,6 +81,16 @@ a_list_matches_names_paths_folders_and_stars :: proc(t:^testing.T) {
     ig,_,_:=list_of("a.txt\n\n# two\n/b/\n")
     rule,line,hit:=ignore_path(&ig,"b/c.txt")
     testing.expect(t,hit && line==4 && rule=="/b/","a hit names its line and its pattern as written")
+    // The folders its owner names are out in either case, at their place alone.
+    made:=Ignore{checkouts={"",".mirai","plugins/unreal"}}
+    for path in ([]string{".mirai/gen/world.odin",".MIRAI/x","plugins/unreal/plugin.mirai"}) {
+        _,_,hit:=ignore_path(&made,path)
+        testing.expect(t,hit,path)
+    }
+    for path in ([]string{"game/.mirai/x","plugins/other/x","a.txt"}) {
+        _,_,hit:=ignore_path(&made,path)
+        testing.expect(t,!hit,path)
+    }
     testing.expect(t,structural(".git/HEAD") && !structural(".env") && !structural("plugins/unreal/plugin.mirai"))
 }
 

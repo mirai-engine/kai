@@ -18,7 +18,6 @@ if [ -z "$packages" ]; then
 fi
 
 odin_find
-sqlite_build
 mkdir -p bin/tests
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/kai-test-XXXXXX")
 trap 'rm -rf "$scratch"' EXIT

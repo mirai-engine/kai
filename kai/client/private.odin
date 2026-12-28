@@ -50,8 +50,8 @@ private_base :: proc(s:^store.Store,name:string) -> (revision:vcs.Revision,rules
 private_selected :: proc(s:^store.Store,tree:store.Hash,rules:^vcs.Private_Rules,previous:^vcs.Private_Rules=nil) -> (selected_tree:store.Hash,error:vcs.Error) {
     files:=make([dynamic]vcs.File,context.temp_allocator)
     vcs.tree_files(s,tree,&files,context.temp_allocator) or_return
-    _,selected:=vcs.private_split_files(rules,files[:])
-    if previous!=nil {_,selected=vcs.private_split_files(previous,selected)}
+    _,selected:=vcs.private_split_files(rules,files[:]) or_return
+    if previous!=nil {_,selected=vcs.private_split_files(previous,selected) or_return}
     if len(selected)==len(files) {return tree,.None}
     slice.sort_by(selected,proc(a,b:vcs.File) -> bool {return a.path<b.path})
     return vcs.tree_build(s,selected)

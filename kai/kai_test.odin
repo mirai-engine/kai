@@ -144,7 +144,7 @@ an_ignored_path_leaves_the_tree_and_stays_on_disk :: proc(t:^testing.T) {
     write(t,root,"art/.DS_Store","litter")
     write(t,root,"sub/.git/HEAD","ref")
     write(t,root,".mirai/cache/x","made")
-    checkouts:=[1]string{"plugins/unreal"}
+    checkouts:=[2]string{"plugins/unreal",".mirai"}
     w:Workspace
     testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make(),{checkouts=checkouts[:]}),Error.None)
     defer workspace_close(&w)
@@ -527,7 +527,7 @@ a_cut_switch_never_writes_over_an_edit_made_since :: proc(t:^testing.T) {
     write(t,root_b,"b.txt","edited while it waits",30*time.Minute)
     kept,e=workspace_snapshot(&b)
     testing.expect_value(t,e,Error.None)
-    testing.expect(t,strings.contains(b.waiting,"puts a file at data,") && strings.contains(b.waiting,PROGRAM+" undo"),b.waiting)
+    testing.expect(t,strings.contains(b.waiting,"puts a file at data,") && strings.contains(b.waiting,"kai undo"),b.waiting)
     testing.expect_value(t,read(root_b,"data/.git/HEAD"),"not versioned")
     testing.expect_value(t,tree_paths(t,&b),"b.txt data")
     _,e=workspace_new(&b,{kept.revision},closing="committed while it waits")
@@ -1859,7 +1859,7 @@ kai_imports_stay_engine_agnostic :: proc(t:^testing.T) {
     here,_:=os.split_path(#file)
     engine:=strings.concatenate({here,"/.."},context.temp_allocator)
     own:=[]string{"store","std/diff","transport","kai","kai/authority","kai/remote","kai/cache","kai/hub","kai/client","kai/cli","tools/kai"}
-    under:=[]string{"std/base","std/blake3","std/jobs","std/compressor/data","std/subprocess","third_party/sqlite"}
+    under:=[]string{"std/base","std/blake3","std/jobs","std/compressor/data","std/subprocess"}
     for folder in own {
         listed,e:=os.read_all_directory_by_path(path_join(engine,folder),context.temp_allocator)
         testing.expectf(t,e==nil,"%s is a package of Kai",folder)
@@ -2744,7 +2744,7 @@ a_workspace_undoes_its_own_and_takes_in_what_others_rewrote :: proc(t:^testing.T
     }
     op:=a.repo.op
     testing.expect_value(t,op_undo(&a.repo,target),Error.Depended)
-    testing.expect(t,a.repo.op==op && strings.contains(error_text(.Depended),PROGRAM+" undo"),"refused with nothing written")
+    testing.expect(t,a.repo.op==op && strings.contains(error_text(.Depended),"kai undo"),"refused with nothing written")
 
     // a rewrites the commit b is on while b edits another line: b's snapshot holds both.
     write(t,root_b,"a.txt","one\n2\n3\n4\nfive\n",40*time.Minute)
@@ -3392,4 +3392,62 @@ a_commit_on_no_branch_is_a_line :: proc(t:^testing.T) {
     testing.expect_value(t,op_undo(&w.repo,removed),Error.None)
     _,lines,_=workspace_lines(&f.s,root)
     testing.expectf(t,len(lines)==2 && lines[1]==loose,"back: %d",len(lines))
+}
+
+// A record another version of Kai wrote is here and does not read: what it
+// names is not known, so nothing says what a sweep may take.
+@(test)
+a_record_of_a_later_version_stops_the_sweep :: proc(t:^testing.T) {
+    f,opened:=fixture(t,"kai-later-record")
+    if !opened {return}
+    defer store.close(&f.s)
+    later :: proc(t:^testing.T,s:^store.Store,kind:Object_Kind,names:store.Hash) -> store.Hash {
+        p,_:=store.put_begin(s)
+        bytes:=names
+        testing.expect_value(t,store.put_write(&p,bytes[:]),store.Error.None)
+        head:=transmute(Meta)object_meta(kind)
+        head.version+=1
+        meta:=transmute([size_of(Meta)]u8)head
+        address,_,e:=store.put_finish(&p,meta[:])
+        testing.expect_value(t,e,store.Error.None)
+        return address
+    }
+    identity:=identity_make()
+    root,_:=tree_empty(&f.s)
+    commit :: proc(t:^testing.T,s:^store.Store,by:^Identity,tree:store.Hash,parents:[]Revision={},attachments:[]Attachment={}) -> Revision {
+        c:=Commit{id=random_id(Commit_Id),tree=tree,author=by.key,created=1,written=1,parents=parents,attachments=attachments}
+        revision,e:=commit_put(s,&c,by)
+        testing.expect_value(t,e,Error.None)
+        return revision
+    }
+    treasure,_:=store.put(&f.s,transmute([]u8)string("only a later record names it"))
+    record_of:=[Object_Kind]store.Hash{}
+    for kind in Object_Kind {if kind!=.None {record_of[kind]=later(t,&f.s,kind,treasure)}}
+    unknown:=later(t,&f.s,max(Object_Kind),treasure)
+    testing.expect_value(t,store.commit(&f.s),store.Error.None)
+    for c in ([]struct {name,namespace:string,target:store.Hash}{
+        {"a commit","kai-test",record_of[.Commit]},
+        {"what a server said",SERVER_NAMESPACE,record_of[.Told]},
+        {"a note",MACHINE_NAMESPACE,record_of[.Note]},
+        {"a kind under a cache",store.CACHE_PREFIX+"test",unknown},
+        {"the parent of a commit","kai-test",commit(t,&f.s,&identity,root,parents={record_of[.Commit]})},
+        {"the tree of a commit","kai-test",commit(t,&f.s,&identity,record_of[.Folder])},
+        {"what a commit attaches","kai-test",commit(t,&f.s,&identity,root,attachments={{7,record_of[.Folder]}})},
+        {"the code of a commit","kai-test",commit(t,&f.s,&identity,root,attachments={{ATTACHED_NEXUS_CODE,record_of[.Folder]}})},
+    }) {
+        testing.expect_value(t,store.ref_set(&f.s,c.namespace,"it",c.target),store.Error.None)
+        live:=make([dynamic]store.Hash,context.temp_allocator)
+        e:=store_live(&f.s,&live)
+        testing.expectf(t,e==.Corrupt,"%s: %v",c.name,e)
+        testing.expect_value(t,store.ref_remove(&f.s,c.namespace,"it"),store.Error.None)
+    }
+    // The log of a repository: the operation a workspace stands on.
+    local:=LOCAL_PREFIX+"0102030405060708090a0b0c0d0e0f10"
+    testing.expect_value(t,store.ref_set(&f.s,local,"ws-0102",record_of[.Operation]),store.Error.None)
+    live:=make([dynamic]store.Hash,context.temp_allocator)
+    testing.expect_value(t,store_live(&f.s,&live),Error.Corrupt)
+    testing.expect_value(t,store.ref_remove(&f.s,local,"ws-0102"),store.Error.None)
+    // With none of them it goes on, and an object that never came stops nothing.
+    testing.expect_value(t,store.ref_set(&f.s,"kai-test","it",commit(t,&f.s,&identity,store.Hash{0=9})),store.Error.None)
+    testing.expect_value(t,store_live(&f.s,&live),Error.None)
 }

@@ -1,7 +1,8 @@
 # Kai formats and compatibility
 
-What Kai v1.0 writes, and what every later version owes to it. The [README](../README.md) says what
-Kai does; the code is [`kai/`](../kai), [`store/`](../store) and [`transport/`](../transport).
+What Kai v1.0 writes, and what every later version owes to it. The
+[README of Kai](https://github.com/mirai-engine/kai#readme) says what it does; the code is
+[`kai/`](../kai), [`store/`](../store) and [`transport/`](../transport).
 
 ## The contract
 
@@ -126,7 +127,8 @@ write before serving a read. Every device key resolves through the catalog alone
 `hub.Extension` is the host's hook. Its document kinds start at 16.
 
 Documents start with `KAU2 | kind:u8 | 0:u8 | version:u16le`. User and catalog are
-version 2, the other kinds version 1. Refuse any other version. Fields follow in order, packed, little endian. IDs are 16 bytes, keys
+version 2, the other kinds version 1. Refuse any other version. Fields follow in order,
+packed, little endian. IDs are 16 bytes, keys
 (Ed25519), hashes and revisions are 32 bytes. Paths use lowercase hex IDs. Times
 are signed Unix nanoseconds (`i64`), strings are UTF-8 prefixed by their byte count
 (`u16`), lists have a `u16` count unless marked otherwise, flags and enums are bytes.
@@ -171,21 +173,19 @@ from the owner document. Users and teams share one space of handles. A handle ha
 3 to 24 ASCII letters, digits, `-` or `_` and starts with a letter. Nobody registers,
 in any case: `admin`, `root`, `system`, `mirai`, `kai`, `guest`, `support`, `staff`,
 `official`, `help`, `api`, `www`, `play`, `games`, `mod`, `moderator` or `security`.
-Reserved words bind registration. A document is valid by the form of its handle alone. Transfers require admin rights on both the current
-and destination owners. Revocation retains the device binding and must leave
-at least one active credential across devices, passkeys and Google.
-An unlinked user has an all-zero `google` field in memory and no binding on
-disk. A linked user has `0xffff:u16le` before the passkey count, followed by
-the 32-byte digest and then the normal passkey count. The digest is
-`SHA256("google\0" + sub)` with one NUL byte before the UTF-8 subject.
-The digest stays out of `User_Public` and web responses.
+Reserved words bind registration. A document is valid by the form of its handle alone. Transfers
+require admin rights on both the current and destination owners. Revocation retains the device
+binding and must leave at least one active credential across devices, passkeys and Google. An
+unlinked user has an all-zero `google` field in memory and no binding on disk. A linked user has
+`0xffff:u16le` before the passkey count, followed by the 32-byte digest and then the normal passkey
+count. The digest is `SHA256("google\0" + sub)` with one NUL byte before the UTF-8 subject. The
+digest stays out of `User_Public` and web responses.
 
 A user has up to 256 devices and 32 passkeys. Each credential ID (1–256 bytes)
 and raw COSE public key (up to 2,048 bytes) has a u16 byte length. Credential IDs
-are globally unique. The 32-byte recovery hash is zero when unset. An HTTP principal can own repositories
-without an Ed25519 key. Browser merges use the server key in the legacy refs
-journal when there is no source device. Device-specific locks still check the
-actual device key.
+are globally unique. The 32-byte recovery hash is zero when unset. An HTTP principal can own
+repositories without an Ed25519 key. Browser merges use the server key in the legacy refs journal
+when there is no source device. Device-specific locks still check the actual device key.
 
 The user document stays on the server. What leaves it is `User_Public`, with no header:
 
@@ -250,11 +250,18 @@ Public history, packs, proposal diffs and commit diffs never follow it. Only act
 members can read its tip and objects. Anonymous access, a public read grant and
 build tokens confer no overlay access. Private writes require writer access.
 
-Workspace state lives under `.kai/`, outside every tree. The local store defaults
-to `~/.kai/store`. Set `KAI_HOME` to relocate the parent directory. A Told record tracks overlay synchronization,
-rules and conflicts. The tracked `.kaiprivate` patterns themselves are public.
+What an account publishes is in `<root>/releases/<account_id>/`, and the bytes that it and the
+repositories hold are in `<root>/content/`, each chunk once: a frame of codec 255
+([lender](../store/lend.odin)) says that a store holds a chunk whose bytes are there. A private
+overlay and the caches keep their own.
 
-## Wire · kai/30
+Workspace state lives under `.kai/`, outside every tree. The local store defaults
+to `~/.kai/store`. Set `KAI_HOME` to relocate the parent directory. A sweep that
+meets a record of an unknown kind or version stops and reclaims nothing, since what the record
+names is unknown. A Told record tracks overlay
+synchronization, rules and conflicts. The tracked `.kaiprivate` patterns themselves are public.
+
+## Wire · kai/31
 
 The [UDP transport](../transport/README.md) authenticates the device with an
 Ed25519 identity claim bound to its transport key and the exact protocol string.
@@ -349,9 +356,9 @@ connection already proved the key. A device or a browser of the account approves
 `--http IP:port` enables a separate plain HTTP listener. Terminate TLS at a proxy.
 One request per connection, 16 KiB header limit, 1 MiB JSON body limit, Content-Length
 framing. API responses use `Cache-Control: no-store`. JSON IDs are lowercase hex,
-times are Unix milliseconds and enum values lowercase. Errors are `{"error":"…"}` except for the Google callback redirects below.
-Use 400 for malformed input, 401 for invalid sessions or missing login, 403 for
-forbidden actions, 404 for missing or invisible resources and 409 for conflicts.
+times are Unix milliseconds and enum values lowercase. Errors are `{"error":"…"}` except for the
+Google callback redirects below. Use 400 for malformed input, 401 for invalid sessions or missing
+login, 403 for forbidden actions, 404 for missing or invisible resources and 409 for conflicts.
 Every POST, PATCH or DELETE, including token redemption, requires `X-Kai-Requested: 1`.
 
 A `Web_Token` is 32 random bytes in lowercase hex, single-use and valid for
@@ -570,9 +577,9 @@ existing sides. A zero line number means that side has no line. Bound text work
 to 512 KiB per side, 4 MiB and 30,000 lines per response. `truncated` marks omitted previews.
 
 SSE uses `text/event-stream`. Send a blank line after every event or keepalive.
-Keep idle streams alive every 15 seconds. Kinds are `refs`, `locks` and `proposals`. Updates from both transports may coalesce.
-Recheck visibility and login before delivery. Consumers refresh the affected
-view and reconnect after a disconnect. There is no replay cursor.
+Keep idle streams alive every 15 seconds. Kinds are `refs`, `locks` and `proposals`. Updates from
+both transports may coalesce. Recheck visibility and login before delivery. Consumers refresh the
+affected view and reconnect after a disconnect. There is no replay cursor.
 
 ```text
 event: update

@@ -11,7 +11,6 @@ licenses are at the [end](#license-texts).
 
 ## Libraries
 
-- **SQLite 3.54.1** (public domain), <https://www.sqlite.org>. `third_party/sqlite`.
 - **Odin** `base` and `core` (BSD-3-Clause; © 2016-2025 Ginger Bill), <https://odin-lang.org>.
 - **musl 1.2.5** (MIT; © 2005-2020 Rich Felker, et al.), <https://musl.libc.org>, as Alpine's
   `musl-dev` package builds it. Not in this repository: `scripts/build.sh --target linux_arm64`

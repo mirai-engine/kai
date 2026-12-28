@@ -29,7 +29,7 @@ detached_workspaces_freeze_one_revision_even_when_its_commit_is_rewritten :: pro
     }
     a,b,c:=path_join(folder,"a"),path_join(folder,"b"),path_join(folder,"c")
     for dir in ([]string{a,b,c}) {testing.expect_value(t,os.make_directory(dir),nil)}
-    for bad in ([]string{"../outside",".kai/workspace",".Kai/config","game/.kai/lock",".mirai/store/LAYOUT","game//a"}) {
+    for bad in ([]string{"../outside",".kai/workspace",".Kai/config","game/.kai/lock","game//a"}) {
         testing.expect_value(t,workspace_detach(&s,revisions[0],a,{{path=bad}}),Error.Invalid_Argument)
     }
     testing.expect_value(t,workspace_detach(&s,revisions[0],a,{{path="assets/main",data=transmute([]u8)string("RAM")}}),Error.None)
@@ -58,7 +58,7 @@ a_tree_exports_once_without_workspace_state_or_links :: proc(t:^testing.T) {
     address,put:=store.put(&s,transmute([]u8)string("hello"))
     if !testing.expect_value(t,put,store.Error.None) {return}
     file:=File{path="game/text",kind=.File,address=address,size=5}
-    for path in ([]string{".MiRAi/store/LAYOUT","unresolved"}) {
+    for path in ([]string{"game/.DS_STORE","unresolved"}) {
         bad:=file
         bad.path=path
         if path=="unresolved" {bad.kind=.Conflict}
@@ -77,7 +77,7 @@ a_tree_exports_once_without_workspace_state_or_links :: proc(t:^testing.T) {
         testing.expect_value(t,tree_export(&s,tree,link),Error.Invalid_Argument)
     }
     if !testing.expect_value(t,tree_export(&s,tree,root),Error.None) {return}
-    testing.expect(t,!os.exists(path_join(root,".mirai")) && os.is_file(path_join(root,"empty")))
+    testing.expect(t,os.is_file(path_join(root,"empty")))
     bytes,read:=os.read_entire_file(path_join(root,file.path),context.temp_allocator)
     testing.expect(t,read==nil && string(bytes)=="hello")
     testing.expect_value(t,tree_export(&s,tree,root),Error.Invalid_Argument)

@@ -14,7 +14,7 @@ import "kai:std/subprocess"
 // The test program is also the child of the two-process test: started with
 // STORE_CHILD, a root and a seed, it puts CHILD_OBJECTS objects with a ref
 // each, commits and ends before the tests run.
-@(private) STORE_CHILD :: "mirai-store-child"
+@(private) STORE_CHILD :: "kai-store-child"
 @(private) CHILD_OBJECTS :: 40
 
 @(init,private)

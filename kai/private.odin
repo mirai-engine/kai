@@ -143,8 +143,16 @@ private_match :: proc(rules:^Private_Rules,path:string,dir:=false) -> bool {
 private_patterns :: proc(root:string,allocator:=context.temp_allocator) -> ([]string,Error) {
     rules,ok:=private_load(root)
     if !ok {return nil,rules.error}
-    patterns:=make([]string,len(rules.rules),allocator)
-    for r,i in rules.rules {patterns[i]=strings.clone(r.text,allocator)}
+    patterns,e:=make([]string,len(rules.rules),allocator)
+    if e!=nil {return nil,.Out_Of_Memory}
+    for r,i in rules.rules {
+        patterns[i],e=strings.clone(r.text,allocator)
+        if e!=nil {
+            for pattern in patterns[:i] {delete(pattern,allocator)}
+            delete(patterns,allocator)
+            return nil,.Out_Of_Memory
+        }
+    }
     return patterns,.None
 }
 
@@ -191,15 +199,21 @@ private_edit :: proc(root,pattern:string,add:bool) -> (changed:bool,error:Error)
     return true,.None
 }
 
-private_split_files :: proc(rules:^Private_Rules,files:[]File,allocator:=context.temp_allocator) -> (public_files:[]File,private_files:[]File) {
-    hidden:=make([]bool,len(files),context.temp_allocator)
+private_split_files :: proc(rules:^Private_Rules,files:[]File,allocator:=context.temp_allocator) -> (public_files:[]File,private_files:[]File,error:Error) {
+    hidden,e:=make([]bool,len(files),context.temp_allocator)
+    if e!=nil {return nil,nil,.Out_Of_Memory}
     count:=0
     for f,i in files {
         hidden[i]=private_match(rules,f.path)
         if hidden[i] {count+=1}
     }
-    public_files=make([]File,len(files)-count,allocator)
-    private_files=make([]File,count,allocator)
+    public_files,e=make([]File,len(files)-count,allocator)
+    if e!=nil {return nil,nil,.Out_Of_Memory}
+    private_files,e=make([]File,count,allocator)
+    if e!=nil {
+        delete(public_files,allocator)
+        return nil,nil,.Out_Of_Memory
+    }
     a,b:=0,0
     for f,i in files {
         if hidden[i] {private_files[b]=f;b+=1}

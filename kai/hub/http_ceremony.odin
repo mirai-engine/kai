@@ -68,7 +68,7 @@ web_invite_live :: proc(b:authority.Backing,c:^authority.Catalog,hash:[32]u8,now
         if e!=.None {return {},false}
         list=r.invites[:]
     }
-    for x in list {if x.hash==hash && x.expires>now {return scope,true}}
+    for x in list {if x.hash==hash && authority.invite_live(x,now) {return scope,true}}
     return {},false
 }
 

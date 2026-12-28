@@ -411,7 +411,7 @@ a_branch_moves_only_forward_on_the_server :: proc(t:^testing.T) {
             testing.expectf(t,me==.None && m.lacking==0 && m.held==c.to,"%s: %v",c.name,me)
             at=c.to
         } else {
-            testing.expectf(t,me==.Stale && c.by.l.refusal==.Diverged && strings.contains(c.by.l.why,"only moves forward: "+kai.PROGRAM+" pull"),"%s: %v %v %q",c.name,me,c.by.l.refusal,c.by.l.why)
+            testing.expectf(t,me==.Stale && c.by.l.refusal==.Diverged && strings.contains(c.by.l.why,"only moves forward: kai pull"),"%s: %v %v %q",c.name,me,c.by.l.refusal,c.by.l.why)
         }
         refs,_,fe:=remote.refs_read(&a.l,repo)
         testing.expectf(t,fe==.None && authority.refs_branch(&refs,"main")==at,"%s: main is elsewhere",c.name)
@@ -534,15 +534,21 @@ a_connection_is_the_servers_and_asks_or_ends :: proc(t:^testing.T) {
     // One address holds only so many that ask nothing.
     idle:[kai.LINK_UNUSED_PER_ADDRESS+2]remote.Session
     defer for &x in idle {remote.session_close(&x)}
-    for &x in idle {testing.expect_value(t,remote.session_open(&x,test_server(&sv),kai.identity_make()),kai.Error.None)}
-    for started:=time.tick_now();machines(&sv)>kai.LINK_UNUSED_PER_ADDRESS && time.tick_since(started)<5*time.Second; {time.sleep(5*time.Millisecond)}
+    for &x,i in idle {
+        opened:=remote.session_open(&x,test_server(&sv),kai.identity_make())
+        // Beyond the limit the server may have closed the link before the dial returns.
+        if i>=kai.LINK_UNUSED_PER_ADDRESS && opened==.Unreachable {continue}
+        testing.expect_value(t,opened,kai.Error.None)
+    }
+    for started:=time.tick_now();machines(&sv)<kai.LINK_UNUSED_PER_ADDRESS && time.tick_since(started)<5*time.Second; {time.sleep(5*time.Millisecond)}
     testing.expect_value(t,machines(&sv),kai.LINK_UNUSED_PER_ADDRESS)
     served:=0
     for &x in idle {
+        if x.c==nil {continue}
         _,_,e:=remote.team_read(&x,kai.random_id(kai.Team_Id))
         served+=int(e==.Missing)
     }
-    testing.expectf(t,served>0 && served<=kai.LINK_UNUSED_PER_ADDRESS,"%d of %d were let stay",served,len(idle))
+    testing.expect_value(t,served,kai.LINK_UNUSED_PER_ADDRESS)
     for &x in idle {remote.session_close(&x)}
     // One that asks nothing ends at its deadline.
     sync.mutex_lock(&sv.link.lock)
@@ -1804,10 +1810,13 @@ a_refused_change_to_a_repository_disturbs_none_of_it :: proc(t:^testing.T) {
     testing.expect(t,os.write_entire_file(root,transmute([]u8)string("no folder"))==nil)
     _,refusal:=store_take(&sv,team,broken)
     testing.expect_value(t,refusal,kai.Refusal.Failed)
+    // A reply can arrive before the request has run its deferred store_done.
+    sync.rw_mutex_lock(&sv.fence)
     sync.mutex_lock(&sv.lock)
     _,held_stray:=sv.teams[team].repos[stray]
     _,held_broken:=sv.teams[team].repos[broken]
     sync.mutex_unlock(&sv.lock)
+    sync.rw_mutex_unlock(&sv.fence)
     testing.expect(t,!held_stray && !held_broken,"nothing is held of either")
     os.remove(root)
 }
