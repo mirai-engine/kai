@@ -1,7 +1,11 @@
 # Third-party notices
 
-Kai is licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
-It includes, or is derived from, the third-party work listed here, which keeps its own license.
+Kai is licensed under [Apache-2.0](LICENSE) with the following exceptions.
+
+- The data compressor in [std/compressor/data](std/compressor/data/LICENSE) uses MPL-2.0.
+- The Kai Hub server in [kai/hub](kai/hub/LICENSE) uses AGPL-3.0.
+
+The third-party work listed below retains its own licenses.
 All of it ends up in the `kai` executable, except where an entry says otherwise. The texts of the
 licenses are at the [end](#license-texts).
 
@@ -97,4 +101,4 @@ includes no code of an implementation, and its gear table is Kai's own.
 
 ### Apache-2.0
 
-The text is in [LICENSE-APACHE](LICENSE-APACHE).
+The text is in [LICENSE](LICENSE).
