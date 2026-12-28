@@ -80,7 +80,8 @@ private_split_preserves_both_orders_and_the_source :: proc(t:^testing.T) {
     rules:=private_parse(".*\nsecrets/**\n!.env.example")
     files:=[?]File{{path="z"},{path="secrets/key",size=7},{path=PRIVATE_FILE},{path=".env"},{path=".env.example"}}
     original:=files
-    visible,hidden:=private_split_files(&rules,files[:])
+    visible,hidden,e:=private_split_files(&rules,files[:])
+    if !testing.expect_value(t,e,Error.None) {return}
     testing.expect(t,len(visible)==3 && visible[0]==files[0] && visible[1]==files[2] && visible[2]==files[4])
     testing.expect(t,len(hidden)==2 && hidden[0]==files[1] && hidden[1]==files[3])
     if len(hidden)>0 {hidden[0].size=0}

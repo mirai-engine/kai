@@ -397,7 +397,7 @@ full_why :: proc(sv:^Server,team:kai.Team_Id,space:Space,disk:=false) -> string 
     }
     if space==.Cache {
         return "the team's build cache on the server is full: the hourly sweep drops the outputs asked "+
-               "for longest ago. For more room, an admin purges it ("+kai.PROGRAM+" team cache <team> purge) "+
+               "for longest ago. For more room, an admin purges it (kai team cache <team> purge) "+
                "and the next sweep frees it, or who runs the server raises --cache-quota"
     }
     return "the owner's space on the server is full: ask who runs it for more, or remove repositories"
@@ -886,7 +886,9 @@ server_checkpoint :: proc(sv:^Server,dest:string) -> (error:authority.Error) {
     }
     if os.exists(dest) {return .Exists}
     state:=strings.concatenate({dest,".state"},context.temp_allocator)
-    if state=="" || os.make_directory(state)!=nil {return .Io}
+    if made:=base.folder_create_new(state);made!=nil {
+        return .Exists if made==.Exist else .Io
+    }
     defer {if error!=.None {os.remove_all(state)}}
     b:=sv.backing
     names:=b.list(b.data,"",context.temp_allocator) or_return

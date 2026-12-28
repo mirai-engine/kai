@@ -188,7 +188,7 @@ an_undo_keeps_the_edits_made_since :: proc(t:^testing.T) {
 
     // Alone, edits are nothing to undo, and the refusal says what drops them.
     for e=.None;e==.None; {_,e=undo(w,&x.m,1,"",nil)}
-    testing.expectf(t,e==.Invalid_Argument && strings.contains(undo_why(w,e,false),vcs.PROGRAM+" restore @-") && read_text(x.root,"c.txt")=="c\n","%v",e)
+    testing.expectf(t,e==.Invalid_Argument && strings.contains(undo_why(w,e,false),"kai restore @-") && read_text(x.root,"c.txt")=="c\n","%v",e)
 }
 
 // A revert takes back one commit and keeps the later ones and the edits; one a
@@ -246,7 +246,7 @@ a_drop_takes_a_commit_out :: proc(t:^testing.T) {
     b:=solo_text(&x,solo_commit(t,&x,"b"))
     write(t,x.root,"a.txt","ONE\ntwo\nthree\nfour\nFIVE\n")
     said,e:=drop(p,m,one,nil)
-    testing.expectf(t,e==.None && strings.contains(said,"(upper one): "+vcs.PROGRAM+" undo"),"%v %s %s",e,said,m.why)
+    testing.expectf(t,e==.None && strings.contains(said,"(upper one): kai undo"),"%v %s %s",e,said,m.why)
     c,_:=vcs.commit_get(&x.s,solo_stands(&x,"main"),context.temp_allocator)
     testing.expect(t,commit_text(c.id)==b && len(c.parents)==1 && solo_text(&x,c.parents[0])==first,"b stands on the first, and keeps its id")
     testing.expect(t,read_text(x.root,"a.txt")=="one\ntwo\nthree\nfour\nFIVE\n" && read_text(x.root,"b.txt")=="b\n")

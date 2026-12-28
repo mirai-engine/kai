@@ -86,7 +86,7 @@ proposal_print :: proc(p:^client.Proposal_Report,detail:bool) {
 cmd_proposal :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> int {
     if len(a.positionals)==0 || a.positionals[0]=="list" {
         list,e:=client.proposal_list(p,t)
-        if e!=.None {return fail_why("proposal",t,e,&p.workspace)}
+        if e!=.None {return fail_why(a,"proposal",t,e,&p.workspace)}
         reports:=make([dynamic]client.Proposal_Report,context.temp_allocator)
         status:authority.Proposal_Status=.Merged in a.flags?.Merged:.Closed in a.flags?.Closed:.Open
         for &x in list {
@@ -98,7 +98,7 @@ cmd_proposal :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> int {
         return 0
     }
     doc,e:=client.proposal(p,t,a.proposal)
-    if e!=.None {return fail_why("proposal",t,e,&p.workspace)}
+    if e!=.None {return fail_why(a,"proposal",t,e,&p.workspace)}
     report:=client.proposal_report(&doc)
     if .Json in a.flags {return print_report(report)}
     if a.proposal.action==.Checkout {

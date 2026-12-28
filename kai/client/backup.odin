@@ -302,7 +302,7 @@ heads_retire :: proc(p:^Project,t:^remote.Machine,text:string,cancel:^bool=nil) 
         if text=="all"?h.abandoned:len(lower)>=COMMIT_TEXT_MIN && (strings.has_prefix(h.commit,lower) || strings.has_prefix(lower,h.commit) || strings.has_prefix(hex(h.revision[:]),lower)) {append(&targets,h.revision)}
     }
     if text!="all" && len(targets)!=1 {
-        t.why=fmt.tprintf("%q names no single head of this device: "+vcs.PROGRAM+" log --backups lists them",text)
+        t.why=fmt.tprintf("%q names no single head of this device: kai log --backups lists them",text)
         return 0,.Invalid_Argument
     }
     if len(targets)==0 {return 0,.None}

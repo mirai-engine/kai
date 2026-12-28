@@ -53,7 +53,7 @@ s3_aws_examples :: proc(t:^testing.T) {
     }
     url,e:=s3_presign(&c,"test.txt",5,3)
     testing.expect(t,e==.None && strings.contains(url,"X-Amz-SignedHeaders=host%3Brange&"))
-    env:=hub_curl_env({kai.ENV+"S3_ACCESS_KEY_ID=a","PATH=/bin","KAI_GOOGLE_CLIENT_SECRET=test","kai_google_client_id=test",kai.ENV_KAI+"TOKEN=b",
+    env:=hub_curl_env({kai.ENV+"S3_ACCESS_KEY_ID=a","PATH=/bin","KAI_GOOGLE_CLIENT_SECRET=test","kai_google_client_id=test",kai.ENV+"TOKEN=b",
                       kai.ENV+"S3_SECRET_ACCESS_KEY=c",strings.to_lower(kai.ENV+"other=d",context.temp_allocator),"HOME=here"})
     testing.expect(t,len(env)==2 && env[0]=="PATH=/bin" && env[1]=="HOME=here")
     testing.expect_value(t,serve_command({"--s3-secret-key","bad"}),2)

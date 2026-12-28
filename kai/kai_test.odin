@@ -144,7 +144,7 @@ an_ignored_path_leaves_the_tree_and_stays_on_disk :: proc(t:^testing.T) {
     write(t,root,"art/.DS_Store","litter")
     write(t,root,"sub/.git/HEAD","ref")
     write(t,root,".mirai/cache/x","made")
-    checkouts:=[1]string{"plugins/unreal"}
+    checkouts:=[2]string{"plugins/unreal",".mirai"}
     w:Workspace
     testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make(),{checkouts=checkouts[:]}),Error.None)
     defer workspace_close(&w)
@@ -527,7 +527,7 @@ a_cut_switch_never_writes_over_an_edit_made_since :: proc(t:^testing.T) {
     write(t,root_b,"b.txt","edited while it waits",30*time.Minute)
     kept,e=workspace_snapshot(&b)
     testing.expect_value(t,e,Error.None)
-    testing.expect(t,strings.contains(b.waiting,"puts a file at data,") && strings.contains(b.waiting,PROGRAM+" undo"),b.waiting)
+    testing.expect(t,strings.contains(b.waiting,"puts a file at data,") && strings.contains(b.waiting,"kai undo"),b.waiting)
     testing.expect_value(t,read(root_b,"data/.git/HEAD"),"not versioned")
     testing.expect_value(t,tree_paths(t,&b),"b.txt data")
     _,e=workspace_new(&b,{kept.revision},closing="committed while it waits")
@@ -1859,7 +1859,7 @@ kai_imports_stay_engine_agnostic :: proc(t:^testing.T) {
     here,_:=os.split_path(#file)
     engine:=strings.concatenate({here,"/.."},context.temp_allocator)
     own:=[]string{"store","std/diff","transport","kai","kai/authority","kai/remote","kai/cache","kai/hub","kai/client","kai/cli","tools/kai"}
-    under:=[]string{"std/base","std/blake3","std/jobs","std/compressor/data","std/subprocess","third_party/sqlite"}
+    under:=[]string{"std/base","std/blake3","std/jobs","std/compressor/data","std/subprocess"}
     for folder in own {
         listed,e:=os.read_all_directory_by_path(path_join(engine,folder),context.temp_allocator)
         testing.expectf(t,e==nil,"%s is a package of Kai",folder)
@@ -2744,7 +2744,7 @@ a_workspace_undoes_its_own_and_takes_in_what_others_rewrote :: proc(t:^testing.T
     }
     op:=a.repo.op
     testing.expect_value(t,op_undo(&a.repo,target),Error.Depended)
-    testing.expect(t,a.repo.op==op && strings.contains(error_text(.Depended),PROGRAM+" undo"),"refused with nothing written")
+    testing.expect(t,a.repo.op==op && strings.contains(error_text(.Depended),"kai undo"),"refused with nothing written")
 
     // a rewrites the commit b is on while b edits another line: b's snapshot holds both.
     write(t,root_b,"a.txt","one\n2\n3\n4\nfive\n",40*time.Minute)

@@ -28,7 +28,7 @@ only_set :: proc(p:^Project,t:^remote.Machine,paths:[]string,progress:^remote.Pr
 only_drop :: proc(p:^Project,t:^remote.Machine) -> (dropped:int,error:vcs.Error) {
     w:=&p.workspace
     if len(w.state.only)==0 {
-        t.why="the workspace holds every file: "+vcs.PROGRAM+" only <paths> chooses which first"
+        t.why="the workspace holds every file: kai only <paths> chooses which first"
         return 0,.Invalid_Argument
     }
     dropped,error=vcs.workspace_drop_unused(w)

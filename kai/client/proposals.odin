@@ -90,7 +90,7 @@ proposal :: proc(p:^Project,t:^remote.Machine,q:Proposal_Request) -> (doc:author
         }
         doc,error=remote.proposal_submit(&se,repo,n,id,head,q.message)
         if error!=.None && q.action==.New {
-            t.why=fmt.tprintf("opened #%d, but the solution failed (%s). Retry with "+vcs.PROGRAM+" proposal submit %d",n,remote.session_why(&se,error),n)
+            t.why=fmt.tprintf("opened #%d, but the solution failed (%s). Retry with kai proposal submit %d",n,remote.session_why(&se,error),n)
             return {},error
         }
     case .Comment: doc,error=remote.proposal_comment(&se,repo,n,id,q.message,q.path,q.line)

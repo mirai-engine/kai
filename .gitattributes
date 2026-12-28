@@ -1,3 +1,2 @@
 * text=auto eol=lf
 *.pack binary
-third_party/sqlite/sqlite3.* linguist-vendored

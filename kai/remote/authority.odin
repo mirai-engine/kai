@@ -46,8 +46,13 @@ user_register :: proc(l:^Session,handle,name,device:string,operator:=[32]u8{}) -
 ids_read :: proc(r:^kai.Reader,$T:typeid,a:runtime.Allocator) -> (list:[]T,error:kai.Error) {
     n:=int(kai.read_value(r,u16le))
     if r.short || !kai.count_fits(r,u64(n),size_of(T)) {return nil,.Corrupt}
-    list=make([]T,n,a)
-    for &x in list {x=kai.read_value(r,T);if x=={} {return nil,.Corrupt}}
+    e:runtime.Allocator_Error
+    list,e=make([]T,n,a)
+    if e!=nil {return nil,.Out_Of_Memory}
+    for &x in list {
+        x=kai.read_value(r,T)
+        if x=={} {delete(list,a);return nil,.Corrupt}
+    }
     return
 }
 
@@ -56,9 +61,14 @@ user_read :: proc(l:^Session,allocator:=context.temp_allocator) -> (account:Acco
     r:=kai.Reader{data=data}
     bytes:=kai.read_bytes(&r,int(kai.read_value(&r,u32le)))
     if r.short {return {},session_fail(l,.Corrupt)}
-    doc:=slice.clone(bytes,allocator)
+    doc,ce:=slice.clone(bytes,allocator)
+    if ce!=nil {return {},.Out_Of_Memory}
     u,e:=authority.user_public_of_bytes(doc,allocator)
-    if e!=.None {return {},session_fail(l,.Corrupt)}
+    if e!=.None {
+        delete(doc,allocator)
+        if e==.Out_Of_Memory {return {},.Out_Of_Memory}
+        return {},session_fail(l,.Corrupt)
+    }
     account.user=u
     account.teams=ids_read(&r,kai.Team_Id,allocator) or_return
     account.repos=ids_read(&r,kai.Repo_Id,allocator) or_return
@@ -107,10 +117,16 @@ repo_write :: proc(l:^Session,kind:kai.Msg,w:^kai.Writer,x:authority.Repo) -> ka
 repo_read :: proc(l:^Session,id:kai.Repo_Id,allocator:=context.temp_allocator) -> (x:authority.Repo,doc:[]u8,error:kai.Error) {
     w:=body_make(id)
     bytes:=send(l,.Repo_Read,&w) or_return
-    doc=slice.clone(bytes,allocator)
+    ce:runtime.Allocator_Error
+    doc,ce=slice.clone(bytes,allocator)
+    if ce!=nil {return {},nil,.Out_Of_Memory}
     ae:authority.Error
     x,ae=authority.repo_of_bytes(doc,allocator)
-    if ae!=.None || x.id!=id {return {},nil,session_fail(l,.Corrupt)}
+    if ae!=.None || x.id!=id {
+        delete(doc,allocator)
+        if ae==.Out_Of_Memory {return {},nil,.Out_Of_Memory}
+        return {},nil,session_fail(l,.Corrupt)
+    }
     return
 }
 

@@ -30,7 +30,7 @@ pack_key :: proc(c:^S3_Client,digest:store.Hash) -> string {
 
 @(private)
 pack_upload :: proc(c:^S3_Client,key:string,data:[]u8) -> kai.Error {
-    folder,e:=os.make_directory_temp("","mirai-pack-*",context.temp_allocator)
+    folder,e:=os.make_directory_temp("","kai-pack-*",context.temp_allocator)
     if e!=nil {return .Io}
     defer os.remove_all(folder)
     path:=fmt.tprintf("%s/upload",folder)

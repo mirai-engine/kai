@@ -293,7 +293,7 @@ request_invite :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader,user:kai.Pri
                 list=x.invites[:]
             }
             valid:=false
-            for x in list {if x.hash==hash && x.expires>now && (x.max_uses==0 || x.uses<x.max_uses) {valid=true}}
+            for x in list {if x.hash==hash && authority.invite_live(x,now) {valid=true}}
             if !valid {return settle(se,id,.Expired)}
             if !authority.handle_valid(handle) {return refuse(se,id,.Invalid,authority.HANDLE_RULE)}
             if _,e=register(se,handle,name,device,now);e!=.None {return settle(se,id,e)}

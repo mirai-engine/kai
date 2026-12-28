@@ -220,7 +220,7 @@ a_project_pushes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     // A push from where main no longer is moves nothing.
     write(t,root,"assets/mine.txt","the first machine's own\n")
     _,_,stale:=push(&p,&mac.machine,{closing="mine"},nil)
-    testing.expectf(t,stale==.Stale && strings.contains(mac.machine.why,vcs.PROGRAM+" pull"),"a push behind main is refused, with what to do: %v %s",stale,mac.machine.why)
+    testing.expectf(t,stale==.Stale && strings.contains(mac.machine.why,"kai pull"),"a push behind main is refused, with what to do: %v %s",stale,mac.machine.why)
     main_target,_=remote.machine_branch(&mac.machine,link.repo,vcs.BRANCH_DEFAULT)
     testing.expect(t,main_target==second,"main is where the second machine put it")
     state=project_sync_state(&mac.s,&mac.machine,root)
@@ -255,7 +255,7 @@ a_project_pushes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
 @(test)
 unlinked_workspace_points_to_push :: proc(t:^testing.T) {
     why:=link_missing_why(nil,{},"game",{})
-    testing.expect(t,strings.contains(why,vcs.PROGRAM+" push") && !strings.contains(why,"--team"))
+    testing.expect(t,strings.contains(why,"kai push") && !strings.contains(why,"--team"))
 }
 
 // A push from a working copy that does not hold where main is now, which
@@ -294,7 +294,7 @@ a_push_that_would_drop_main_is_refused :: proc(t:^testing.T) {
     write(t,b_root,"assets/b.txt","b's own\n")
     _,_,pe:=push(&b,machine,{closing="from b"},nil)
     testing.expect_value(t,pe,vcs.Error.Stale)
-    testing.expectf(t,strings.contains(machine.why,vcs.PROGRAM+" pull"),"the refusal says how to fix it: %s",machine.why)
+    testing.expectf(t,strings.contains(machine.why,"kai pull"),"the refusal says how to fix it: %s",machine.why)
     c,_:=vcs.commit_get(s,vcs.repo_working(&b.workspace.repo),context.temp_allocator)
     testing.expect_value(t,c.description,"")
     _,ue:=pull(&b,machine,"",nil)
@@ -364,11 +364,11 @@ a_push_that_is_refused_leaves_the_working_commit_as_it_was :: proc(t:^testing.T)
             _,_,pe:=push(x.p,&x.mac.machine,{closing="second"},nil)
             testing.expectf(t,pe==.None,"push: %s",x.mac.machine.why)
             write(t,x.clone_root,"a.txt","ben\n")
-        },.Stale,vcs.PROGRAM+" pull"},
+        },.Stale,"kai pull"},
         {"a file in conflict",proc(t:^testing.T,x:^Env) {
             pulled,ue:=pull(x.q,&x.pc.machine,"",nil)
             testing.expectf(t,ue==.None && pulled.conflicts==1,"the pull merges main, and the line both changed is a conflict: %v %v %s",ue,pulled,x.pc.machine.why)
-        },.Invalid_Argument,vcs.PROGRAM+" resolve"},
+        },.Invalid_Argument,"kai resolve"},
         {"the server refuses it",proc(t:^testing.T,x:^Env) {
             // Resolved, and a reader on the server while this machine still reads itself a writer.
             resolved,re:=conflicts_take(&x.q.workspace,{},.Ours)
@@ -403,7 +403,7 @@ a_push_that_is_refused_leaves_the_working_commit_as_it_was :: proc(t:^testing.T)
     op,working:=w.repo.op,vcs.repo_working(&w.repo)
     w.repo.cut_commit=true
     _,_,pe:=push(&q,&pc.machine,{closing="from ben"},nil)
-    testing.expectf(t,pe==.Io && strings.contains(pc.machine.why,vcs.PROGRAM+" pull") && w.repo.op==op && vcs.repo_working(&w.repo)==working,"a push cut after the server took it says a pull closes it: %v %s",pe,pc.machine.why)
+    testing.expectf(t,pe==.Io && strings.contains(pc.machine.why,"kai pull") && w.repo.op==op && vcs.repo_working(&w.repo)==working,"a push cut after the server took it says a pull closes it: %v %s",pe,pc.machine.why)
     testing.expect_value(t,teams_sync(&mac.machine),1)
     main,_:=remote.machine_branch(&mac.machine,p.workspace.repo.id,vcs.BRANCH_DEFAULT)
     closed,_:=vcs.commit_get(&pc.s,main,context.temp_allocator)
@@ -508,7 +508,7 @@ each_verb_acts_or_says_why_in_each_state :: proc(t:^testing.T) {
     write(t,bare,"project.mirai","{\"name\": \"Bare\"}\n")
     closed:Project
     ne:=project_open(&closed,bare,&mac.s)
-    testing.expectf(t,ne==.Missing && strings.contains(open_why(bare,ne),vcs.PROGRAM+" init"),"a folder with no workspace: %v %s",ne,open_why(bare,ne))
+    testing.expectf(t,ne==.Missing && strings.contains(open_why(bare,ne),"kai init"),"a folder with no workspace: %v %s",ne,open_why(bare,ne))
     testing.expect_value(t,project_create(&closed,bare,&mac.s),vcs.Error.None)
     project_close(&closed)
     ne=project_open(&closed,bare,&other.s)
@@ -578,12 +578,12 @@ each_verb_acts_or_says_why_in_each_state :: proc(t:^testing.T) {
     }
     Cell :: struct {refused:vcs.Error,says:string}
     acts:=Cell{}
-    in_no_team:=Cell{.Missing,vcs.PROGRAM+" push"}
+    in_no_team:=Cell{.Missing,"kai push"}
     table:=[State][Verb]Cell{
         .In_No_Team={.Pull=in_no_team,.Lock=in_no_team,.Push=acts,.Status=acts,.Commit=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts},
         .On_Main={.Commit={.Invalid_Argument,"change a file or give a description"},.Status=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts,.Lock=acts,.Push=acts},
-        .Behind={.Push={.Stale,vcs.PROGRAM+" pull"},.Lock={.Stale,vcs.PROGRAM+" pull"},.Status=acts,.Commit=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts},
-        .Conflicted={.Push={.Invalid_Argument,vcs.PROGRAM+" resolve"},.Status=acts,.Commit=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts,.Lock=acts},
+        .Behind={.Push={.Stale,"kai pull"},.Lock={.Stale,"kai pull"},.Status=acts,.Commit=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts},
+        .Conflicted={.Push={.Invalid_Argument,"kai resolve"},.Status=acts,.Commit=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts,.Lock=acts},
         .Reader={.Lock={.Unauthorized,""},.Push={.Unauthorized,"a writer"},.Status=acts,.Commit=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts},
         .Offline={.Lock={.Unreachable,""},.Push={.Unreachable,""},.Status=acts,.Commit=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts},
     }
@@ -1038,7 +1038,7 @@ a_locked_file_moves_only_with_its_holder :: proc(t:^testing.T) {
     write(t,a_root,"art/tree.bin","\x00tree two")
     if _,_,pe:=push(&a,&ana.machine,{closing="tree"},nil);!testing.expectf(t,pe==.None,"push: %s",ana.machine.why) {return}
     _,le:=lock(&b,&bo.machine,"art/tree.bin")
-    testing.expectf(t,le==.Stale && strings.contains(bo.machine.why,vcs.PROGRAM+" pull"),"a lock of a version main left is refused: %v %s",le,bo.machine.why)
+    testing.expectf(t,le==.Stale && strings.contains(bo.machine.why,"kai pull"),"a lock of a version main left is refused: %v %s",le,bo.machine.why)
     _,le=lock(&b,&bo.machine,"art/hero.bin")
     testing.expectf(t,le==.None,"a file main did not change since is locked: %s",bo.machine.why)
     _,le=lock(&b,&bo.machine,"art/new.bin")
@@ -1535,7 +1535,7 @@ each_machine_works_on_branches_and_shares_them :: proc(t:^testing.T) {
     // Ana works on hero: main stays, there and on the server.
     testing.expect_value(t,branch_new(&p,&mac.machine,"hero"),vcs.Error.None)
     refused(t,&mac,branch_new(&p,&mac.machine,"hero"),"on hero already")
-    refused(t,&mac,branch_new(&p,&mac.machine,"main"),vcs.PROGRAM+" switch main")
+    refused(t,&mac,branch_new(&p,&mac.machine,"main"),"kai switch main")
     refused(t,&mac,branch_new(&p,&mac.machine,"a@b"),"no branch name")
     write(t,root,"hero.txt","hero, by Ana\n")
     hero,sent,he:=push(&p,&mac.machine,{closing="hero"},nil)
@@ -1547,7 +1547,7 @@ each_machine_works_on_branches_and_shares_them :: proc(t:^testing.T) {
     teams_sync(&pc.machine)
     _,remove_error:=branch_remove(&q,&pc.machine,"hero")
     refused(t,&pc,remove_error,"hero is only on the server; use --remote to remove it")
-    refused(t,&pc,branch_new(&q,&pc.machine,"hero"),vcs.PROGRAM+" switch hero")
+    refused(t,&pc,branch_new(&q,&pc.machine,"hero"),"kai switch hero")
     write(t,clone,"left.txt","not committed\n")
     done:=go(t,&pc,&q,"hero")
     testing.expect(t,branch_current(&q.workspace)=="hero" && read_text(clone,"hero.txt")=="hero, by Ana\n" && read_text(clone,"left.txt")=="<missing>")
@@ -1564,7 +1564,7 @@ each_machine_works_on_branches_and_shares_them :: proc(t:^testing.T) {
     anas,ae:=commit(&p,&mac.machine,"Ana's",nil,nil)
     testing.expect_value(t,ae,vcs.Error.None)
     _,_,pe=push(&p,&mac.machine,{},nil)
-    testing.expectf(t,pe==.Stale && strings.contains(mac.machine.why,vcs.PROGRAM+" pull"),"%v %s",pe,mac.machine.why)
+    testing.expectf(t,pe==.Stale && strings.contains(mac.machine.why,"kai pull"),"%v %s",pe,mac.machine.why)
     testing.expect(t,strings.has_prefix(branch_relation(&p.workspace.repo,anas,bens),"diverged from remote "))
     testing.expect(t,strings.has_prefix(branch_relation(&p.workspace.repo,anas,hero),"ahead of remote "))
     testing.expect(t,strings.has_prefix(branch_relation(&p.workspace.repo,hero,bens),"behind remote "))
@@ -1589,11 +1589,11 @@ each_machine_works_on_branches_and_shares_them :: proc(t:^testing.T) {
     commit(&p,&mac.machine,"on main",nil,nil)
     go(t,&mac,&p,commit_text(origin_commit.id))
     testing.expect_value(t,branch_current(&p.workspace),"")
-    testing.expect(t,strings.contains(branch_none_text(&p.workspace),vcs.PROGRAM+" branch <name>"))
+    testing.expect(t,strings.contains(branch_none_text(&p.workspace),"kai branch <name>"))
     write(t,root,"loose.txt","loose\n")
     loose,_:=commit(&p,&mac.machine,"loose",nil,nil)
     _,_,ne:=push(&p,&mac.machine,{},nil)
-    refused(t,&mac,ne,"on none",vcs.PROGRAM+" branch <name>")
+    refused(t,&mac,ne,"on none","kai branch <name>")
     state=project_sync_state(&mac.s,&mac.machine,root)
     testing.expect(t,!state.can_push && state.branch=="main")
 
@@ -1624,13 +1624,13 @@ each_machine_works_on_branches_and_shares_them :: proc(t:^testing.T) {
     if !testing.expectf(t,project_workspace_add(&w,beside,&mac.s,root,&why,branch="hero",t=&mac.machine)==.None,"add: %s",why) {return}
     testing.expect(t,branch_current(&w.workspace)=="hero" && read_text(beside,"ana.txt")=="by Ana\n")
     _,se:=switch_plan(&p,&mac.machine,"heroe")
-    refused(t,&mac,se,vcs.PROGRAM+" branch heroe starts")
+    refused(t,&mac,se,"kai branch heroe starts")
     _,se=switch_plan(&p,&mac.machine,"hero")
     refused(t,&mac,se,beside)
     refused(t,&mac,removed(branch_remove(&p,&mac.machine,"hero")),beside)
     refused(t,&mac,removed(branch_remove(&p,&mac.machine,"main")),"main stays")
-    refused(t,&mac,removed(branch_remove(&p,&mac.machine,"nope")),vcs.PROGRAM+" branch lists")
-    refused(t,&mac,removed(branch_remove(&w,&mac.machine,"hero")),vcs.PROGRAM+" switch main")
+    refused(t,&mac,removed(branch_remove(&p,&mac.machine,"nope")),"kai branch lists")
+    refused(t,&mac,removed(branch_remove(&w,&mac.machine,"hero")),"kai switch main")
     list:=make([dynamic]Branch_View,context.temp_allocator)
     testing.expect_value(t,branches(&p.workspace,&list),vcs.Error.None)
     testing.expectf(t,len(list)==2 && list[0].name=="hero" && list[0].folder==beside && !list[0].current && list[1].current && list[1].folder=="","%v",list)
@@ -1769,7 +1769,7 @@ a_branch_main_takes_in_goes :: proc(t:^testing.T) {
     _,_,ae=split(&p,&mac.machine,ask,{"late.txt"},nil,&refused)
     testing.expectf(t,ae==.Invalid_Argument && strings.contains(refused,"the server's main holds"),"%v %s",ae,refused)
     _,ae=drop(&p,&mac.machine,ask,nil)
-    testing.expectf(t,ae==.Invalid_Argument && strings.contains(mac.machine.why,vcs.PROGRAM+" revert"),"%v %s",ae,mac.machine.why)
+    testing.expectf(t,ae==.Invalid_Argument && strings.contains(mac.machine.why,"kai revert"),"%v %s",ae,mac.machine.why)
 
     // Files that were never here come for a restore, and what it takes back
     // goes to main though main moved, with what moved it.
@@ -1944,7 +1944,7 @@ a_removed_branch_says_what_becomes_of_its_backup :: proc(t:^testing.T) {
         end,e:=branch_remove(p,&x.machine,"try")
         testing.expectf(t,e==.None && end==expect,"remove: %v %v",e,end,loc=loc)
         text:=branch_removed_text("try",end)
-        testing.expectf(t,strings.contains(text,says) && strings.contains(text,vcs.PROGRAM+" undo"),"%s",text,loc=loc)
+        testing.expectf(t,strings.contains(text,says) && strings.contains(text,"kai undo"),"%s",text,loc=loc)
     }
     back :: proc(t:^testing.T,x:^Team_Machine,p:^Project,loc:=#caller_location) {
         _,e:=undo(&p.workspace,&x.machine,1,"",nil)

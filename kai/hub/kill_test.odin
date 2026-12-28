@@ -26,7 +26,7 @@ import "kai:store"
 // if any, it serves on a port the system chooses, says its name in one line,
 // then CHILD_WAITS once a thread of it waits at its point, and sweeps without
 // rest until it is killed, before the tests run.
-@(private) SERVER_CHILD :: "mirai-kai-server-child"
+@(private) SERVER_CHILD :: "kai-server-child"
 @(private="file") CHILD_WAITS :: "waits"
 
 @(init,private)
@@ -194,7 +194,7 @@ work_run :: proc(w:^Work) {
 // the rest from the first push on, and each at a moment drawn after it; while
 // it lived the server took every push and every move. A focal run kills 5
 // servers; the whole harness is 200 deaths:
-// `KAI_KILL_DEATHS=200 mirai test kai/hub a_server_killed_at_any_moment_keeps_what_its_refs_reach --no-gpu`.
+// `KAI_KILL_DEATHS=200 scripts/test.sh kai/hub -define:ODIN_TEST_NAMES=hub.a_server_killed_at_any_moment_keeps_what_its_refs_reach`.
 // KAI_KILL_RECLAIM=1 makes its sweeps reclaim, KAI_KILL_SEED repeats a run.
 @(test)
 a_server_killed_at_any_moment_keeps_what_its_refs_reach :: proc(t:^testing.T) {

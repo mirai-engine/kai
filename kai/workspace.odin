@@ -265,7 +265,7 @@ only_holds :: proc(only:[]string,path:string,exclude:[]string=nil,folder:=false)
 }
 
 Workspace_Options :: struct {
-    checkouts:[]string,     // folders from the root that another version control makes (Ignore.checkouts); read at each walk
+    checkouts:[]string,     // folders from the root that something else makes on each machine (Ignore.checkouts); read at each walk
     drivers:[]Driver,
     worker:jobs.Worker_Ref, // runs the files of a snapshot or a checkout when given (files_parallel)
     sibling:string,         // a workspace of the same repository whose clean files a switch clones
@@ -328,7 +328,7 @@ workspace_init :: proc(w:^Workspace,root:string,options:Workspace_Options,alloca
     w.left=make([dynamic]string,allocator)
     w.skipped=make([dynamic]Ignored,allocator)
     folder:=path_join(w.root,STATE_FOLDER)
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return .Io}
+    if os.make_directory_all(folder)!=nil {return .Io}
     w.lock=lock_take(path_join(w.root,STATE_FOLDER+"/lock")) or_return
     return .None
 }
@@ -430,7 +430,8 @@ workspace_lines :: proc(s:^store.Store,root:string) -> (repo:Repo_Id,lines:[]Rev
 head_let_go :: proc(s:^store.Store,op:store.Hash,h:Revision) -> bool {
     read_view :: proc(s:^store.Store,o:^Operation) -> (v:View,ok:bool) {
         view_init(&v,context.temp_allocator)
-        return v,view_get(s,o.view,&v)==.None
+        ok=view_get(s,o.view,&v)==.None
+        return
     }
     o:=op_get_kept(s,op) or_return
     now:=read_view(s,&o) or_return
@@ -466,7 +467,8 @@ workspace_view_of :: proc(s:^store.Store,root:string) -> (head:State_Head,v:View
     o,e:=op_get(s,op,context.temp_allocator)
     if e!=.None {return}
     view_init(&v,context.temp_allocator)
-    return head,v,view_get(s,o.view,&v)==.None
+    ok=view_get(s,o.view,&v)==.None
+    return
 }
 
 // What the workspace at root is on, read without its lock, a snapshot or a
@@ -775,7 +777,7 @@ Found :: struct {
 // what: the command that wrote the files, when one did (commit_snapshot).
 workspace_snapshot :: proc(w:^Workspace,what:="") -> (report:Snapshot_Report,error:Error) {
     if w.closing {
-        text_set(w,&w.waiting,"closing this folder was cut short: "+PROGRAM+" branch <name> --close, from another folder of the project, ends it") or_return
+        text_set(w,&w.waiting,"closing this folder was cut short: kai branch <name> --close, from another folder of the project, ends it") or_return
         return report,.Blocked
     }
     w.bits_lost=executable_lost(w.root)
@@ -870,7 +872,7 @@ workspace_snapshot :: proc(w:^Workspace,what:="") -> (report:Snapshot_Report,err
     why:=""
     if merged!=root {
         if e:=checkout(w,merged);e!=.None {
-            why=fmt.tprintf("%s; any command after that writes the files, or "+PROGRAM+" undo takes the commit back",e==.Blocked?w.obstacle:error_text(e))
+            why=fmt.tprintf("%s; any command after that writes the files, or kai undo takes the commit back",e==.Blocked?w.obstacle:error_text(e))
         }
     }
     return report,text_set(w,&w.waiting,why)
@@ -2401,7 +2403,7 @@ folder_make :: proc(w:^Workspace,relative:string) -> Error {
     if at<0 {return .None}
     if folders_safe(w,relative[:at]) or_return {return .None}
     dir:=path_join(w.root,relative[:at])
-    if os.make_directory_all(dir)!=nil && !os.is_dir(dir) {return .Io}
+    if os.make_directory_all(dir)!=nil {return .Io}
     return .None
 }
 

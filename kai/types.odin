@@ -17,16 +17,9 @@ import "kai:store"
 // read under `when ODIN_TEST`, and ships as nothing.
 TEST_ONLY :: 1 when ODIN_TEST else 0
 
-// How whoever runs this build types a command of Kai, as every message says it.
-// A program that embeds Kai says its own: Mirai builds with -define:KAI_PROGRAM="mirai kai".
-PROGRAM :: #config(KAI_PROGRAM,"kai")
-IN_MIRAI :: PROGRAM=="mirai kai"
-// Before the name of every variable of the environment Kai reads, and of those of Kai itself.
-ENV :: "MIRAI_" when IN_MIRAI else "KAI_"
-ENV_KAI :: "MIRAI_KAI_" when IN_MIRAI else "KAI_"
-SERVER_ENV :: ENV_KAI+"SERVER"
-// What a person updates when two machines run different versions.
-PRODUCT :: "Mirai" when IN_MIRAI else "Kai"
+// Before the name of every variable of the environment Kai reads.
+ENV :: "KAI_"
+SERVER_ENV :: ENV+"SERVER"
 
 KAI_MAGIC :: u32('K')|u32('A')<<8|u32('I')<<16|u32('1')<<24
 
@@ -104,7 +97,7 @@ error_text :: proc(error:Error) -> string {
     switch error {
     case .None: return "no error"
     case .Corrupt: return "a Kai record does not read: fetch it again from the team's server"
-    case .Missing: return "an object of the repository is not in the store: "+PROGRAM+" pull takes it from the team's server"
+    case .Missing: return "an object of the repository is not in the store: kai pull takes it from the team's server"
     case .Too_Large: return "past a bound of Kai (files, folder entries, depth, path, parents, sides of a conflict or entries of a log): split it"
     case .Invalid_Argument: return "an argument out of its range"
     case .Out_Of_Memory: return "memory ran out"
@@ -116,14 +109,14 @@ error_text :: proc(error:Error) -> string {
     case .Unsupported: return "it cannot be done here: the file system does not do it"
     case .Unauthorized: return "a signature or the role of its signer does not hold: ask an admin of the team for the role"
     case .Expired: return "the invite is used or past its time: ask for a new one"
-    case .Unreachable: return "no Kai server answered at that address: check that "+PROGRAM+" serve runs there and that the port is open"
-    case .Pruned: return "that operation is behind a prune of the operation log, which undo does not cross: restore an older commit with "+PROGRAM+" restore instead"
-    case .Version: return "the other end speaks another version of Kai than this machine: update "+PRODUCT+" on one of them, so both run the same"
-    case .Ignore: return "the list .kaiignore does not read (a line with a !, a **, a backslash, a pattern of * alone or bytes that are not text, or the list is too long or misnamed): "+PROGRAM+" status says which"
+    case .Unreachable: return "no Kai server answered at that address: check that kai serve runs there and that the port is open"
+    case .Pruned: return "that operation is behind a prune of the operation log, which undo does not cross: restore an older commit with kai restore instead"
+    case .Version: return "the other end speaks another version of Kai than this machine: update the older of the two, so both run the same"
+    case .Ignore: return "the list .kaiignore does not read (a line with a !, a **, a backslash, a pattern of * alone or bytes that are not text, or the list is too long or misnamed): kai status says which"
     case .Blocked: return "the commit puts a file where a folder holds what this project does not version: move that folder out of the way, then run it again"
-    case .Depended: return "another workspace of the repository stands on what that operation made, or rewrote it: run "+PROGRAM+" undo there first, or switch it to another commit"
+    case .Depended: return "another workspace of the repository stands on what that operation made, or rewrote it: run kai undo there first, or switch it to another commit"
     case .Busy: return "another workspace of the repository changed at the same moment what this works on: run it again"
-    case .Code_Apart: return "both sides changed the Nexus code of these changes, which Kai does not merge: commit yours and merge them with Nexus, or take yours back with "+PROGRAM+" undo and run it again"
+    case .Code_Apart: return "both sides changed the Nexus code of these changes, which Kai does not merge: commit yours and merge them with Nexus, or take yours back with kai undo and run it again"
     case .Merged: return "that operation only merged what two workspaces of the repository wrote apart and made no edit of its own: undo the operation under it that made the edit, from the workspace that made it"
     }
     return ""

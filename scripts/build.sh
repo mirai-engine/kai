@@ -1,8 +1,8 @@
 #!/bin/sh
 # Builds bin/kai, the client and the server in one executable.
 #   scripts/build.sh [--release] [--target linux_arm64]
-# --target linux_arm64 cross-builds one static file, bin/kai-linux-arm64. It needs clang and LLVM's
-# ld.lld (macOS: brew install lld; Debian and Ubuntu: apt install lld).
+# --target linux_arm64 cross-builds one static file, bin/kai-linux-arm64. It needs LLVM's ld.lld
+# (macOS: brew install lld; Debian and Ubuntu: apt install lld).
 . "$(dirname -- "$0")/common.sh"
 
 usage() { echo "Usage: scripts/build.sh [--release] [--target linux_arm64]" >&2; exit 2; }
@@ -27,7 +27,6 @@ trap 'rm -rf "$staging"' EXIT
 trap 'exit 130' INT TERM
 
 if [ -z "$target" ]; then
-    sqlite_build
     "$ODIN" build tools/kai -collection:kai=. "$optimize" -out:"$staging/kai"
     mv -f "$staging/kai" bin/kai
     echo "bin/kai ready."
@@ -66,9 +65,6 @@ builtins=.deps/$RT/usr/lib/llvm17/lib/clang/17/lib/linux/libclang_rt.builtins-aa
 
 mkdir "$staging/objects"
 "$ODIN" build tools/kai -collection:kai=. "$optimize" -target:linux_arm64 -build-mode:obj -out:"$staging/objects/kai.o"
-# shellcheck disable=SC2086 # the flags are words
-clang --target=aarch64-linux-musl -nostdlibinc -isystem ".deps/$MUSL/usr/include" $SQLITE_FLAGS \
-    -c third_party/sqlite/sqlite3.c -o "$staging/objects/sqlite.o"
 "$lld" -static --strip-all -o "$staging/kai" "$musl/crt1.o" "$musl/crti.o" "$staging"/objects/*.o \
     "$musl/libc.a" "$builtins" "$musl/crtn.o"
 mv -f "$staging/kai" bin/kai-linux-arm64

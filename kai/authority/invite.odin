@@ -110,6 +110,9 @@ invite_remove :: proc(list:^[dynamic]Invite,id:[16]u8) -> Error {
     return .Missing
 }
 
+// Whether x lets somebody in at now: asked before an account is made for it.
+invite_live :: proc(x:Invite,now:i64) -> bool {return x.expires>now && (x.max_uses==0 || x.uses<x.max_uses)}
+
 @(private)
 invite_use :: proc(list:^[dynamic]Invite,hash:[32]u8,now:i64) -> (kai.Role,Error) {
     for &x,i in list^ {

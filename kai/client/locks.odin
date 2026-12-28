@@ -97,9 +97,9 @@ locked_why :: proc(t:^remote.Machine,se:^remote.Session,l:remote.Link) {
         }
     }
     if protected {
-        t.why=fmt.tprintf("%s is a protected path, for %s to change: an admin of the team says who ("+vcs.PROGRAM+" team repo <team> protect)",path,who)
+        t.why=fmt.tprintf("%s is a protected path, for %s to change: an admin of the team says who (kai team repo <team> protect)",path,who)
     } else {
-        t.why=fmt.tprintf("%s holds %s: ask them to push or release it, or an admin of the team drops it with "+vcs.PROGRAM+" lock --release --force",who,path)
+        t.why=fmt.tprintf("%s holds %s: ask them to push or release it, or an admin of the team drops it with kai lock --release --force",who,path)
     }
 }
 

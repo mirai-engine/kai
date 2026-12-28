@@ -30,7 +30,7 @@ merge :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]string,
     if b:=vcs.view_branch(&r.view,name);b!=nil {
         target=vcs.branch_stands(r,b) or_return
         if target=={} {
-            t.why=len(b.terms.adds)>1?fmt.tprintf("two workspaces moved %s apart: "+vcs.PROGRAM+" switch %s merges its sides first",name,name):fmt.tprintf("%s has no commit yet",name)
+            t.why=len(b.terms.adds)>1?fmt.tprintf("two workspaces moved %s apart: kai switch %s merges its sides first",name,name):fmt.tprintf("%s has no commit yet",name)
             return {},.Invalid_Argument
         }
     } else {
@@ -56,7 +56,8 @@ merge :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]string,
     files_ensure(p,t,target,progress,cancel) or_return
     for base in merge_bases(r,parents[:]) {files_ensure(p,t,base,progress,cancel) or_return}
     text:=taken.onto!=""?fmt.tprintf("Merge %s into %s",taken.from,taken.onto):fmt.tprintf("Merge %s",taken.from)
-    return taken,take(p,t,&taken,parents[:],taken.forward?"":text,{what=fmt.tprintf("merge %s",taken.from)},changed)
+    error=take(p,t,&taken,parents[:],taken.forward?"":text,{what=fmt.tprintf("merge %s",taken.from)},changed)
+    return
 }
 
 // Takes back what the commit name names did, in a commit of its own on the
@@ -74,9 +75,9 @@ revert :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]string
     vcs.graph_extend(&r.graph,r.s,{working,target}) or_return
     why:=""
     switch {
-    case target==working: why="these are the changes of the working copy: "+vcs.PROGRAM+" restore @- drops them"
+    case target==working: why="these are the changes of the working copy: kai restore @- drops them"
     case !vcs.graph_is_ancestor(&r.graph,target,working): why=fmt.tprintf("%s is not in %s: there is nothing of it to take back here",taken.from,taken.onto!=""?taken.onto:"the working copy")
-    case len(c.parents)>1: why=fmt.tprintf("%s is a merge: revert the commits it brought, which "+vcs.PROGRAM+" log lists, or take the files of the commit before it with "+vcs.PROGRAM+" restore",taken.from)
+    case len(c.parents)>1: why=fmt.tprintf("%s is a merge: revert the commits it brought, which kai log lists, or take the files of the commit before it with kai restore",taken.from)
     }
     if why!="" {
         t.why=why
@@ -91,7 +92,8 @@ revert :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]string
         return
     }
     line:=c.description!=""?c.description:commit_text(c.id)
-    return taken,take(p,t,&taken,on,fmt.tprintf("Revert: %s",line),{what=fmt.tprintf("revert %s",taken.from),without=target},changed)
+    error=take(p,t,&taken,on,fmt.tprintf("Revert: %s",line),{what=fmt.tprintf("revert %s",taken.from),without=target},changed)
+    return
 }
 
 // Where the branch stands for a commit that takes something into it: at the
@@ -101,7 +103,7 @@ revert :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]string
 take_onto :: proc(p:^Project,t:^remote.Machine,taken:^Taken) -> (on:[]vcs.Revision,error:vcs.Error) {
     w:=&p.workspace
     if len(w.state.conflicts)>0 {
-        t.why="files are in conflict: "+vcs.PROGRAM+" resolve settles them, then "+vcs.PROGRAM+" commit"
+        t.why="files are in conflict: kai resolve settles them, then kai commit"
         return nil,.Invalid_Argument
     }
     working:=vcs.repo_working(&w.repo)
@@ -136,7 +138,7 @@ taken_text :: proc(p:^Project,taken:Taken) -> string {
     b:=strings.builder_make(context.temp_allocator)
     c,_:=vcs.commit_get(s,taken.commit,context.temp_allocator)
     switch {
-    case taken.conflicts>0: fmt.sbprintf(&b,"%s %s %s %s: %d %s in conflict. "+vcs.PROGRAM+" resolve lists and settles what is, and "+vcs.PROGRAM+" commit ends the %s.",taken.revert?"Reverting":"Merging",taken.from,taken.revert?"in":"into",onto,taken.conflicts,taken.conflicts==1?"file is":"files are",taken.revert?"revert":"merge")
+    case taken.conflicts>0: fmt.sbprintf(&b,"%s %s %s %s: %d %s in conflict. kai resolve lists and settles what is, and kai commit ends the %s.",taken.revert?"Reverting":"Merging",taken.from,taken.revert?"in":"into",onto,taken.conflicts,taken.conflicts==1?"file is":"files are",taken.revert?"revert":"merge")
     case taken.revert: fmt.sbprintf(&b,"Reverted %s in %s, as commit %s.",taken.from,onto,commit_text(c.id))
     case taken.forward: fmt.sbprintf(&b,"%s moved forward to %s, at %s.",onto,taken.from,commit_text(c.id))
     case: fmt.sbprintf(&b,"Merged %s into %s, as commit %s.",taken.from,onto,commit_text(c.id))
