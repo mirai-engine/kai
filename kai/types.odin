@@ -174,20 +174,25 @@ store_error :: proc "contextless" (e:store.Error) -> Error {
 // that names it makes it durable.
 object_put :: proc(s:^store.Store,kind:Object_Kind,bytes:[]u8,extra:[]u8={}) -> (address:store.Hash,error:Error) {
     if len(bytes)>RECORD_MAX {return {},.Too_Large}
+    meta:[size_of(Meta)+64]u8
+    if len(extra)>64 {return {},.Invalid_Argument}
+    head:=object_meta(kind)
+    copy(meta[:],head[:])
+    copy(meta[size_of(Meta):],extra)
+    if s==nil {
+        w:store.Object_Writer
+        if e:=address_writer_init(&w);e!=.None {return {},store_error(e)}
+        defer store.object_writer_destroy(&w)
+        if e:=store.object_write(&w,bytes);e!=.None {return {},store_error(e)}
+        a,_,e:=store.object_finish(&w,meta[:size_of(Meta)+len(extra)])
+        return a,store_error(e)
+    }
     p,begin:=store.put_begin(s)
     if begin!=.None {return {},store_error(begin)}
     if e:=store.put_write(&p,bytes);e!=.None {
         store.put_abandon(&p)
         return {},store_error(e)
     }
-    meta:[size_of(Meta)+64]u8
-    if len(extra)>64 {
-        store.put_abandon(&p)
-        return {},.Invalid_Argument
-    }
-    head:=object_meta(kind)
-    copy(meta[:],head[:])
-    copy(meta[size_of(Meta):],extra)
     a,_,e:=store.put_finish(&p,meta[:size_of(Meta)+len(extra)])
     return a,store_error(e)
 }
@@ -247,15 +252,25 @@ meta_check :: proc "contextless" (meta:[]u8,kind:Object_Kind,extra:int) -> Error
 
 // The kind of the Kai record at address; None when it is none.
 object_kind :: proc(s:^store.Store,address:store.Hash) -> Object_Kind {
+    kind,_:=object_kind_read(s,address)
+    return kind
+}
+
+// The same, with why it is not known: Missing when the object is not here,
+// Corrupt when its root does not read or it is a record of a kind or a version
+// this program does not know.
+@(private)
+object_kind_read :: proc(s:^store.Store,address:store.Hash) -> (kind:Object_Kind,error:Error) {
     o,e:=store.object_open(s,address)
-    if e!=.None {return .None}
+    if e!=.None {return .None,store_error(e)}
     defer store.object_close(&o)
     meta:=store.object_meta(&o)
-    if len(meta)<size_of(Meta) {return .None}
+    if len(meta)<size_of(Meta) {return .None,.None}
     head:=(^Meta)(raw_data(meta))^
+    if head.magic!=KAI_MAGIC {return .None,.None}
     versions:=VERSIONS
-    if head.magic!=KAI_MAGIC || head.kind>max(Object_Kind) || head.version==0 || head.version!=versions[head.kind] {return .None}
-    return head.kind
+    if head.kind>max(Object_Kind) || head.version==0 || head.version!=versions[head.kind] {return .None,.Corrupt}
+    return head.kind,.None
 }
 
 // Random bytes for ids.
