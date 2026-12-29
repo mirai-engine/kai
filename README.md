@@ -273,7 +273,7 @@ Open `<origin>/#token=<token>` within **60 seconds**. The browser removes the
 fragment, shows which account the link opens and signs in once you confirm. It
 redeems the single-use `Web_Token` via `POST /api/v1/auth/redeem`.
 Without `--http-public`, paste the token under **Iniciar sesión → Token de CLI**.
-Sessions expire after seven days, logout, server restart, recovery or revocation
+Sessions survive restarts and expire after seven days, logout, recovery or revocation
 of their source credential. Public visitors can browse code and review history.
 Members can see private files on main and manage access according to their role.
 The web app supports proposal discussions, comparisons, reviews, merges and locks.
@@ -315,7 +315,8 @@ versions in public history.
 | --- | --- |
 | `.kai/` in a workspace | The state of that workspace. It is never versioned. |
 | `.kaiignore` in a workspace | The paths left out of it. |
-| `~/.kai/store` | The commits and contents of this machine, and its key, shared with Mirai. `KAI_HOME` replaces `~/.kai`. |
+| `~/.kai/store` | Commits and contents shared with Mirai. `KAI_HOME` replaces `~/.kai`. |
+| `~/.kai/identity` | The device key. A custom store keeps `identity` inside its root. `KAI_HOME` replaces `~/.kai`. |
 
 From v1.0 on, a newer Kai reads every older commit and store. Both ends of a connection need the
 same wire version. [docs/FORMAT.md](docs/FORMAT.md) has the formats and the contract.

@@ -118,7 +118,7 @@ hostile_inputs_return_errors :: proc(t:^testing.T) {
     testing.expect(t,leaked==0 && bad_frees==0,"the store keeps no memory past close")
 
     // Roots it refuses.
-    testing.expect(t,os.write_entire_file(path_in(folder,"LAYOUT"),transmute([]u8)string("mirai store 1\n"))==nil)
+    testing.expect(t,os.write_entire_file(path_in(folder,"LAYOUT"),transmute([]u8)string("mirai store 7\n"))==nil)
     _,layout_error:=open(folder)
     testing.expect_value(t,layout_error,Error.Unsupported_Layout)
     _,long_error:=open(strings.repeat("x",ROOT_MAX+1,context.temp_allocator))

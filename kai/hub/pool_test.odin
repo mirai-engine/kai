@@ -21,22 +21,25 @@ what_two_teams_push_alike_is_there_once_and_is_no_grant :: proc(t:^testing.T) {
     team:[2]kai.Team_Id
     repo:[2]kai.Repo_Id
     head:[2]kai.Revision
+    OWN :: 3*store.CHUNK_MAX+1 // At least four chunks even with the longest cuts.
+    TEAM :: 600_000+OWN
+    TOTAL :: TEAM+OWN
     shared:=rig_noise(600_000)
     for &x,i in m {
         if !machine_open(t,&x,rig_name(&sv),folder,i==0?"a":"b") {return}
         team[i],repo[i]=kai.random_id(kai.Team_Id),kai.random_id(kai.Repo_Id)
         testing.expect_value(t,test_team(&x.l,team[i],i==0?"studio":"guild","ana","desk",{}),kai.Error.None)
         testing.expect_value(t,remote.repo_create(&x.l,{owner=test_owner(team[i]),id=repo[i],name="game"}),kai.Error.None)
-        head[i]=rig_commit(t,&x.s,&x.identity,{{"asset.bin",shared},{"own.bin",rig_noise(300_000)}})
+        head[i]=rig_commit(t,&x.s,&x.identity,{{"asset.bin",shared},{"own.bin",rig_noise(OWN)}})
         _,e:=remote.publish(&x.l,&x.s,repo[i],"main",{},head[i],nil)
         testing.expect_value(t,e,kai.Error.None)
     }
     defer for &x in m {machine_close(&x)}
     held,_:=store.usage(&sv.pool.s)
-    testing.expectf(t,held.bytes>=1_200_000 && held.bytes<1_300_000,"%d bytes for 1200000 distinct",held.bytes)
+    testing.expectf(t,held.bytes>=TOTAL && held.bytes<TOTAL+200_000,"%d bytes for %d distinct",held.bytes,TOTAL)
     for i in 0..<2 {
         usage,e:=remote.team_usage(&m[i].l,team[i])
-        testing.expectf(t,e==.None && i64(usage.repo_bytes)>=900_000 && i64(usage.repo_bytes)<1_000_000,"each counts what it holds: %v %v",usage,e)
+        testing.expectf(t,e==.None && i64(usage.repo_bytes)>=TEAM && i64(usage.repo_bytes)<TEAM+150_000,"each counts what it holds: %v %v",usage,e)
     }
     // What the second alone pushed is asked by the first, of its own repository and of the other's.
     span:=kai.span_make()
@@ -72,7 +75,7 @@ what_two_teams_push_alike_is_there_once_and_is_no_grant :: proc(t:^testing.T) {
     testing.expect_value(t,remote.repo_delete(&m[0].l,repo[0]),kai.Error.None)
     server_sweep(&sv,time.time_add(time.now(),2*store.GRACE))
     held,_=store.usage(&sv.pool.s)
-    testing.expectf(t,held.bytes>=900_000 && held.bytes<1_000_000,"%d bytes stay for 900000",held.bytes)
+    testing.expectf(t,held.bytes>=TEAM && held.bytes<TEAM+150_000,"%d bytes stay for %d",held.bytes,TEAM)
     s:=&server_kept(&sv,team[1],repo[1]).s
     for file in span.files {
         o,e:=store.object_open(s,file)

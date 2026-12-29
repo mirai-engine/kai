@@ -3,6 +3,7 @@ package hub
 import "core:encoding/json"
 import "core:fmt"
 import "core:net"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -320,7 +321,8 @@ http_expiry_csrf_and_limits :: proc(t:^testing.T) {
     _,sid:=http_split(h.cookie,'=')
     if !testing.expect(t,kai.hex_parse(sid,id[:])) {return}
     sync.mutex_lock(&a.lock)
-    grant=a.sessions[id];grant.expires=1;a.sessions[id]=grant
+    key:=web_sha(id[:])
+    grant=a.sessions[key];grant.expires=1;a.sessions[key]=grant
     sync.mutex_unlock(&a.lock)
     web_test_call(&h,"/api/v1/me",status=401)
 }
@@ -418,4 +420,62 @@ http_create_and_browse_empty_repos :: proc(t:^testing.T) {
     token,_,_:=remote.web_token(&writer.l)
     web_test_call(&h,"/api/v1/auth/redeem","POST",fmt.tprintf(`{{"token":"%s"}}`,token))
     web_test_call(&h,R,"POST",`{"owner":"studio","name":"blocked"}`,403)
+}
+
+@(test)
+http_session_restart :: proc(t:^testing.T) {
+    h:HTTP_Test
+    if !web_test_start(t,&h) {return}
+    cookie:=h.cookie
+    token,_,e:=remote.web_token(&h.a.l)
+    testing.expect(t,e==.None)
+    machine_close(&h.a)
+    server_stop(&h.sv)
+    options:=Server_Options{http="127.0.0.1:0",http_public="https://kai.test"}
+    if !rig_start(t,&h.sv,h.folder,options) {return}
+    web_test_call(&h,HTTP_GAME)
+    web_test_call(&h,"/api/v1/auth/redeem","POST",fmt.tprintf(`{{"token":"%s"}}`,token),401)
+    web_test_call(&h,"/api/v1/auth/logout","POST","{}")
+    server_stop(&h.sv)
+    if !rig_start(t,&h.sv,h.folder,options) {return}
+    defer server_stop(&h.sv)
+    h.cookie=cookie
+    web_test_call(&h,"/api/v1/me",status=401)
+}
+
+@(test)
+http_session_file_validation :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"kai-web-sessions")
+    if root=="" {return}
+    sv:=Server{root=root,allocator=context.allocator}
+    sv.web.sessions=make(map[[32]u8]Web_Grant)
+    defer delete(sv.web.sessions)
+    id:=[32]u8{0=1}
+    sv.web.sessions[id]={user={0=1},expires=1}
+    web_save(&sv,0)
+    path:=fmt.tprintf("%s/web-sessions",root)
+    data,e:=os.read_entire_file(path,context.temp_allocator)
+    if !testing.expect(t,e==nil && len(data)==len(WEB_MAGIC)+32+size_of(Web_Record)) {return}
+    check :: proc(t:^testing.T,root:string) {
+        loaded:=Server{root=root,allocator=context.allocator}
+        web_load(&loaded)
+        testing.expect(t,len(loaded.web.sessions)==0)
+        delete(loaded.web.sessions)
+    }
+    check(t,root)
+    now:=time.now()._nsec
+    cookie:=web_insert(&sv,{user={0=1},expires=now+60*1e9},now,true)
+    if !testing.expect(t,kai.hex_parse(cookie,id[:])) {return}
+    data,e=os.read_entire_file(path,context.temp_allocator)
+    if !testing.expect(t,e==nil && len(data)>32) {return}
+    digest:=web_sha(id[:])
+    testing.expect_value(t,string(data[len(WEB_MAGIC):][:32]),string(digest[:]))
+    for i in ([]int{0,len(data)-1}) {
+        data[i]~=1
+        testing.expect(t,os.write_entire_file(path,data)==nil)
+        check(t,root)
+        data[i]~=1
+    }
+    testing.expect(t,os.write_entire_file(path,data[:len(data)-1])==nil)
+    check(t,root)
 }

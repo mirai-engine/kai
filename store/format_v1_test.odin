@@ -9,15 +9,15 @@ import "core:time"
 import "kai:std/base"
 
 // The addresses of everything a commit signs rest on the cuts and node bytes.
-// The pack and frame vectors also pin the storage format of layout 7.
+// The pack and frame vectors also pin the storage format of layout 1.
 
-@(private="file") V1_LAYOUT :: "mirai store 7\n"
+@(private="file") V1_LAYOUT :: "kai store 1\n"
 @(private="file") V1_TIME :: 1_700_000_000_000_000_000 // ns
 @(private="file") V1_PACK := #load("testdata/format_v1.pack")
 @(private="file") V1_PACK_NAME :: "000102030405060708090a0b0c0d0e0f-00000000.pack"
 @(private="file") V1_TEXT :: "kai v1.0 golden chunk\n"
 @(private="file") V1_TEXT_ADDRESS :: "15d9800217a48ef11887d097196bd3b4514a6745de2bc08d069da87bd36bd9eb" // of the chunk V1_TEXT
-@(private="file") V1_TEXT_OBJECT :: "6275c07c97cbebbe936199793be14dd0c0831ed652ecdc0fd447999d82662cf6" // of the object that holds it
+@(private="file") V1_TEXT_OBJECT :: "54861ce7639355d4f6b1c11c9b97beb5f346beb4f5370dfd0fa058c9aa7b670b" // of the object that holds it
 @(private="file") V1_WORDS_ADDRESS ::
     "4843a98772acef5c442bcd49e9a7513200a6180df66ebe747e835d2a1ef3cc60" // v1_words
 // 1024 bytes, k/16 at each k, as MDC4 packs a column.
@@ -67,7 +67,7 @@ format_v1_cuts_and_addresses :: proc(t:^testing.T) {
     testing.expect_value(t,CHUNK_MIN,32768)
     testing.expect_value(t,CHUNK_AVG,65536)
     testing.expect_value(t,CHUNK_MAX,262144)
-    testing.expect_value(t,v1_hex(address_of_bytes(mem.ptr_to_bytes(&GEAR))),"f6ec3c0ec84f15efad482a87bc88fe7bfa74eea1ee571998055613185b32347f")
+    testing.expect_value(t,v1_hex(address_of_bytes(mem.ptr_to_bytes(&GEAR))),"9437b53defd9c22877b2a5414a0822dd813daf95a39d1d1a547bdbff9ddad505")
 
     data:=make([]u8,1<<20,context.temp_allocator)
     random_fill(0x6b61692d76312e30,0,data)
@@ -78,9 +78,9 @@ format_v1_cuts_and_addresses :: proc(t:^testing.T) {
         append(&lengths,n)
         rest=rest[n:]
     }
-    want:=[?]int{110332,104163,45502,88983,92778,105431,73218,87990,94673,66627,106308,72571}
+    want:=[?]int{66985,104135,83701,78888,45082,86017,120093,92063,110309,261303}
     testing.expectf(t,slice.equal(lengths[:],want[:]),"the cuts moved: %v",lengths[:])
-    testing.expect_value(t,v1_hex(address_of_bytes(data[:lengths[0]])),"7d11fd6951a194ecf3faf46b976541e1a9500147184d040709a3b2272707632c")
+    testing.expect_value(t,v1_hex(address_of_bytes(data[:lengths[0]])),"4416b0093ce8de614c61bd05e30366bcca997cef7081a07038cb9ed1cedb52ea")
 
     testing.expect_value(t,chunk_cut(make([]u8,CHUNK_MAX+1,context.temp_allocator)),CHUNK_MAX)
 
@@ -89,10 +89,10 @@ format_v1_cuts_and_addresses :: proc(t:^testing.T) {
     defer close(&s)
     testing.expect_value(t,v1_hex(address_of_bytes(transmute([]u8)string(V1_TEXT))),V1_TEXT_ADDRESS)
     empty,_:=put(&s,nil)
-    testing.expect_value(t,v1_hex(empty),"ce0e60b72173f8004be3de11186c23e88187f472944e1ffab223719911843e33")
+    testing.expect_value(t,v1_hex(empty),"9a797c345a9d57dd5f717b55b885213db8551f4393b926ab51c64ea7d0cd93d9")
     root,error:=put(&s,data)
     testing.expect_value(t,error,Error.None)
-    testing.expect_value(t,v1_hex(root),"92867276289efc087d952c6e36a37977da6909ad44767f177f297de604629905")
+    testing.expect_value(t,v1_hex(root),"0e77dffef208ec60f2121dac9b8c8acf54c0ece2498ed8e931c05ea366f589c3")
     testing.expect(t,test_holds(&s,root,data),"the object reads as its bytes")
 }
 
@@ -132,7 +132,7 @@ format_v1_pack :: proc(t:^testing.T) {
     // Its frames: three chunks, a ref, a commit, two touches and their commit.
     kinds:=[?]struct{at:int,kind:u8}{{64,1},{1408,1},{1496,1},{1728,2},{1800,5},{1920,3},{1968,3},{2016,5}}
     for k in kinds {testing.expectf(t,V1_PACK[k.at]==k.kind,"a frame of kind %d at %d",k.kind,k.at)}
-    testing.expect(t,string(V1_PACK[:8])=="MIRPACK3" && string(V1_PACK[len(V1_PACK)-8:])=="MIRSEAL3")
+    testing.expect(t,string(V1_PACK[:8])=="KAIPACK1" && string(V1_PACK[len(V1_PACK)-8:])=="KAISEAL1")
 
     // What v1.0 left on disk.
     old:=fmt.tprintf("%s/old",folder)

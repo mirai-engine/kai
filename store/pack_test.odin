@@ -358,7 +358,7 @@ test_groups_read :: proc(t:^testing.T,s:^Store,address:Hash,groups:[][]u8,meta:s
 @(test)
 a_root_of_another_layout_is_refused_with_how_to_go_on :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"store-layout");if folder=="" {return}
-    layouts:=[?]string{"mirai store 2\n","mirai store 5\n","mirai store 6\n","mirai store 9\n"}
+    layouts:=[?]string{"kai store 1\n","mirai store 7\n","kai store 2\n","kai store 1\nextra"}
     for layout,i in layouts {
         root:=fmt.tprintf("%s/%d",folder,i)
         testing.expect(t,os.make_directory(root)==nil)
@@ -429,64 +429,4 @@ open_pack_files_stay_bounded :: proc(t:^testing.T) {
         testing.expectf(t,open<=FILES_MAX && open==s.state.files,"round %d: %d files open, %d counted",round,open,s.state.files)
     }
     testing.expect(t,len(s.state.packs)>FILES_MAX,"more packs than files")
-}
-
-@(test)
-an_incompatible_project_cache_is_archived_then_reinitialized :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"store-project-layout")
-    if folder=="" {return}
-    parent:=fmt.tprintf("%s/.mirai",folder)
-    root:=fmt.tprintf("%s/store",parent)
-    if !testing.expect_value(t,os.make_directory_all(root),nil) {return}
-    layout:=fmt.tprintf("%s/LAYOUT",root)
-    if !testing.expect_value(t,os.write_entire_file(layout,"mirai store 2\n"),nil) {return}
-    if !testing.expect_value(t,os.write_entire_file(fmt.tprintf("%s/old-pack",root),"old"),nil) {return}
-    for _ in 0..<2 {
-        s,error:=open(fmt.tprintf("%s/",root))
-        if !testing.expect_value(t,error,Error.None) {return}
-        close(&s)
-    }
-    bytes,error:=os.read_entire_file(layout,context.temp_allocator)
-    testing.expect_value(t,error,nil)
-    testing.expect_value(t,string(bytes),LAYOUT)
-    testing.expect(t,!os.exists(fmt.tprintf("%s/old-pack",root)))
-    entries,listed:=os.read_all_directory_by_path(parent,context.temp_allocator)
-    if !testing.expect_value(t,listed,nil) {return}
-    archived:=0
-    for entry in entries {
-        if !strings.has_prefix(entry.name,"store.incompatible-") {continue}
-        archived+=1
-        testing.expect(t,os.is_file(fmt.tprintf("%s/%s/store/old-pack",parent,entry.name)))
-    }
-    testing.expect_value(t,archived,1)
-}
-
-@(test)
-default_store_keeps_incompatible_packs_and_reopens_the_current_layout :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"machine-layout")
-    if folder=="" {return}
-    root:=fmt.tprintf("%s/store",folder)
-    testing.expect_value(t,default_root_at(root),root)
-    if !testing.expect(t,os.make_directory(root)==nil) {return}
-    file:=fmt.tprintf("%s/LAYOUT",root)
-    old:="mirai store 5\n"
-    if !testing.expect(t,os.write_entire_file(file,old)==nil) {return}
-    active:=default_root_at(root)
-    testing.expect_value(t,active,fmt.tprintf("%s%s",root,LAYOUT_FOLDER))
-    s,e:=open(active)
-    if !testing.expect_value(t,e,Error.None) {return}
-    testing.expect_value(t,machine_root(&s),active)
-    content:=transmute([]u8)string("current")
-    hash,put_error:=test_put(&s,content)
-    close(&s)
-    if !testing.expect_value(t,put_error,Error.None) {return}
-    s,e=open(default_root_at(root))
-    if !testing.expect_value(t,e,Error.None) {return}
-    defer close(&s)
-    testing.expect(t,test_holds(&s,hash,content))
-    _,err:=open(root)
-    testing.expect_value(t,err,Error.Unsupported_Layout)
-    data,re:=os.read_entire_file(file,context.temp_allocator)
-    testing.expect(t,re==nil && string(data)==old)
-    testing.expect_value(t,default_root_at(active),active)
 }

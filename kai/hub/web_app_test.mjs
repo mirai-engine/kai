@@ -158,7 +158,7 @@ test('approval counts down for 15 seconds and leaves instructions if closing is 
     assert.match(page.innerHTML,/data-a="go:\/".*Ir a Kai Web/)
     const status=context.document.querySelector('#pair-status')
     for(let left=15;left>0;left--){
-      assert.equal(status.textContent,`Podés volver a Mirai. Esta pestaña se cerrará automáticamente en ${left} s.`)
+      assert.equal(status.textContent,`Dispositivo listo. Esta pestaña se cerrará automáticamente en ${left} s.`)
       assert.equal(closed,0)
       assert.equal(timer.delay,1000)
       if(left===13&&exit!=='close'){
@@ -174,7 +174,7 @@ test('approval counts down for 15 seconds and leaves instructions if closing is 
     assert.equal(timer,undefined)
     assert.equal(closed,exit==='close'?1:0)
     if(exit==='close'||exit==='pagehide'){
-      assert.equal(status.textContent,'Podés cerrar esta pestaña y volver a Mirai.')
+      assert.equal(status.textContent,'Podés cerrar esta pestaña y volver a la terminal.')
     }
     if(exit==='stay')assert.equal(location.pathname,'/')
   }
@@ -478,4 +478,47 @@ test('Settings starts a Google link, protects the last credential and unlinks wi
   assert.match(modal.innerHTML,/data-a="google-unlink"/)
   await click('google-unlink')
   assert.deepEqual(calls,[['/auth/google/start','POST','link'],['/auth/google','DELETE',undefined]])
+})
+
+test('pairing offers signup and welcome explains how to link the first device',async()=>{
+  assert.doesNotMatch(html,/mirai/i)
+  const {context,state,location}=app()
+  location.pathname='/pair/K7PM-4XTQ'
+  const user=state.user
+  state.user=undefined
+  assert.match(await context.approval('K7PM-4XTQ'),/data-a="signup"[^>]*>Crear cuenta/)
+  state.user=user
+  state.authenticated=true
+  for(const devices of [[],[{revoked:true}],[{revoked:true},{revoked:false}]]){
+    user.devices=devices
+    const view=context.welcome()
+    if(devices.some(d=>!d.revoked))assert.doesNotMatch(view,/kai login/)
+    else assert.match(view,/kai login<\/b><small>Vincular esta computadora<\/small><\/code>\s*<code><b>kai init/)
+  }
+})
+
+test('Google-only reauthentication confirms the account and preserves the pairing path',async()=>{
+  for(const accept of [false,true]){
+    const {context,state,location,storage}=app({confirm:message=>{
+      assert.match(message,/Google para @ivy/)
+      return accept
+    }})
+    state.google_enabled=state.google_linked=true
+    state.user.passkeys=[]
+    location.pathname='/pair/K7PM-4XTQ'
+    context.request=async(path,method,data)=>{
+      assert.equal(path,'/auth/google/start')
+      assert.equal(data.intent,'login')
+      return {url:'https://accounts.google.com/test'}
+    }
+    const result=context.securityAction(async()=>{throw Object.assign(Error('reauth_required'),{status:403})})
+    if(!accept){
+      await assert.rejects(result,/Operación cancelada/)
+      assert.equal(location.redirect,undefined)
+      continue
+    }
+    await assert.rejects(result,/Operación cancelada/)
+    assert.equal(location.redirect,'https://accounts.google.com/test')
+    assert.equal(storage.get('kai.google.return'),location.pathname)
+  }
 })

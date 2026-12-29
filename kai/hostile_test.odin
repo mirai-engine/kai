@@ -95,6 +95,26 @@ a_checkout_writes_nothing_outside_its_root_or_into_kai :: proc(t:^testing.T) {
     testing.expect_value(t,string(kept),"mine")
 }
 
+// scripts/test.sh supplies a disposable home. Never create a real device in a test.
+@(test)
+the_device_seed_lives_beside_the_default_store :: proc(t:^testing.T) {
+    home,_:=os.user_home_dir(context.temp_allocator)
+    if !strings.has_prefix(os.base(home),"kai-test-") {return}
+    if set,_:=os.lookup_env(store.HOME_ENV,context.temp_allocator);set!="" {return}
+    s,e:=store.open(store_root(context.temp_allocator))
+    if !testing.expect_value(t,e,store.Error.None) {return}
+    defer store.close(&s)
+    device,made:=machine_identity(&s)
+    if !testing.expect_value(t,made,Error.None) {return}
+    seed,read:=os.read_entire_file(fmt.tprintf("%s/.kai/identity",home),context.temp_allocator)
+    testing.expect(t,read==nil && slice.equal(seed,device.seed[:]))
+    testing.expect(t,!os.exists(fmt.tprintf("%s/identity",s.root)))
+    when ODIN_OS!=.Windows {
+        info,stat:=os.stat(fmt.tprintf("%s/.kai",home),context.temp_allocator)
+        testing.expect(t,stat==nil && info.mode&os.Permissions_All=={.Read_User,.Write_User,.Execute_User})
+    }
+}
+
 // A device secret that does not read now (its file is there and this user
 // may not read it) is an error, never replaced by a new one.
 @(test)
@@ -106,8 +126,9 @@ an_unreadable_device_secret_is_kept :: proc(t:^testing.T) {
     defer store.close(&s)
     first,e:=machine_identity(&s)
     testing.expect_value(t,e,Error.None)
-    path:=strings.concatenate({s.root,"/",IDENTITY_FILE},context.temp_allocator)
+    path:=fmt.tprintf("%s/identity",s.root)
     before,_:=os.read_entire_file(path,context.temp_allocator)
+    testing.expect(t,slice.equal(before,first.seed[:]))
     if os.change_mode(path,{})!=nil {return}
     defer os.change_mode(path,{.Read_User,.Write_User})
     if _,readable:=os.read_entire_file(path,context.temp_allocator);readable==nil {

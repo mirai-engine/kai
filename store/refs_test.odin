@@ -39,13 +39,6 @@ refs_set_get_replace_remove_and_list :: proc(t:^testing.T) {
     testing.expect(t,none_error==.None && len(none)==0,"an unknown namespace has no refs")
     got,_=ref_get(&s,"derived","knight")
     testing.expect(t,got==two,"namespaces are apart")
-    root:=default_root(context.temp_allocator)
-    machine:=machine_root(&Store{root=root})
-    testing.expect_value(t,machine,machine_folder())
-    if machine!="" {
-        versioned:=fmt.tprintf("%s%s",machine,LAYOUT_FOLDER)
-        testing.expect_value(t,machine_root(&Store{root=versioned}),machine)
-    }
 }
 
 @(test)

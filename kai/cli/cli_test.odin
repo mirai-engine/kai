@@ -39,7 +39,7 @@ command_lock:sync.Mutex
 // Capture a single short reply, including the real pairing and invitation
 // codes. Every invocation reopens the machine and workspace from disk.
 @(private)
-command :: proc(t:^testing.T,path:string,args:[]string,loc:=#caller_location) -> string {
+command :: proc(t:^testing.T,path:string,args:[]string,loc:=#caller_location,server:="") -> string {
     all:=make([dynamic]string,context.temp_allocator)
     append(&all,..args)
     append(&all,"--store",path)
@@ -48,6 +48,11 @@ command :: proc(t:^testing.T,path:string,args:[]string,loc:=#caller_location) ->
     defer os.close(r)
     sync.mutex_lock(&command_lock)
     defer sync.mutex_unlock(&command_lock)
+    saved,had:=os.lookup_env(vcs.SERVER_ENV,context.temp_allocator)
+    if server!="" {testing.expect(t,os.set_env(vcs.SERVER_ENV,server)==nil)}
+    defer if server!="" {
+        if had {os.set_env(vcs.SERVER_ENV,saved)} else {os.unset_env(vcs.SERVER_ENV)}
+    }
     old:=os.stdout
     os.stdout=w
     code:=run(all[:])
@@ -307,7 +312,7 @@ login_web :: proc(t:^testing.T) {
     server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
     path:=fmt.tprintf("%s/mac/store",folder)
     account(t,path,server,"ana","Ana","mac")
-    data:=command(t,path,{"login","--web","--server",server,"--json"})
+    data:=command(t,path,{"login","--no-browser","--web","--server",server,"--json"})
     result:struct {token,url:string}
     testing.expect(t,json.unmarshal(transmute([]u8)data,&result,allocator=context.temp_allocator)==nil)
     testing.expect(t,len(result.token)==64 && result.url==fmt.tprintf("https://kai.test/#token=%s",result.token))
@@ -357,9 +362,10 @@ signup_needs_a_terminal :: proc(t:^testing.T) {
     os.make_directory_all(game)
     command(t,a,{"init","--project",game})
 
-    // Only the names of the device, with no account and no server asked.
-    said,code:=command_said(t,a,{"whoami","Ana","mac"})
-    testing.expect(t,code==0 && strings.contains(said,"Ana on mac") && !strings.contains(said,"@"),said)
+    // The server knows no account for this device.
+    said:=command(t,a,{"whoami","Ana","mac"},server=server)
+    code:int
+    testing.expect(t,strings.contains(said,"Ana on mac") && !strings.contains(said,"@"),said)
     for args in ([][]string{{"push","--project",game},{"push","--wip","--project",game},{"whoami"}}) {
         said,code=command_said(t,a,args)
         testing.expectf(t,code==1,"%v: %s",args,said)
@@ -428,4 +434,69 @@ invite_use_limits :: proc(t:^testing.T) {
     for args in ([][]string{{"members","invite","--uses","-1"},{"members","invite","--uses","65536"},{"members","add","@gus","--uses","0"}}) {
         testing.expect_value(t,refused(args),2)
     }
+}
+
+@(test)
+approval_browser_urls :: proc(t:^testing.T) {
+    for url in ([]string{"https://kai.test/pair/AAAA","http://localhost:8000/"}) {
+        testing.expect(t,browser_url(url))
+    }
+    for url in ([]string{"file:///foo","https://a b","http://a\t","http://a\n","http://a\x00","https://a\x7f","https://a\u00a0",
+                            "https://a\"","https://a<","https://a>","https://a`","https://a\\","https://é"}) {
+        testing.expect(t,!browser_url(url))
+    }
+    testing.expect_value(t,refused({"whoami","--no-browser"}),2)
+}
+
+@(test)
+approved_device_resumes :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-resume")
+    if folder=="" {return}
+    sv:hub.Server
+    why,ok:=hub.server_start(&sv,{root=fmt.tprintf("%s/hub",folder),host="127.0.0.1",port=-1,open=true})
+    if !testing.expect(t,ok,why) {return}
+    defer hub.server_stop(&sv)
+    server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
+    path,root:=fmt.tprintf("%s/mac/store",folder),fmt.tprintf("%s/game",folder)
+    os.make_directory_all(root)
+    testing.expect(t,os.write_entire_file(fmt.tprintf("%s/a.txt",root),transmute([]u8)string("first"))==nil)
+    account(t,path,server,"ana","Ana","mac")
+    uncached :: proc(t:^testing.T,path:string) {
+        s,e:=store.open(path)
+        if !testing.expect(t,e==.None) {return}
+        defer store.close(&s)
+        testing.expect_value(t,store.ref_remove(&s,vcs.MACHINE_NAMESPACE,remote.LOGIN),store.Error.None)
+        testing.expect_value(t,store.commit(&s),store.Error.None)
+        m:remote.Machine
+        testing.expect(t,remote.machine_open(&m,&s)==.None && m.user_id=={})
+        remote.machine_close(&m)
+    }
+    uncached(t,path)
+    testing.expect(t,strings.contains(command(t,path,{"whoami"},server=server),"@ana"))
+    command(t,path,{"init","--project",root})
+    uncached(t,path)
+    command(t,path,{"push","--project",root,"-m","first"},server=server)
+    uncached(t,path)
+    testing.expect(t,os.write_entire_file(fmt.tprintf("%s/a.txt",root),transmute([]u8)string("second"))==nil)
+    command(t,path,{"push","--project",root,"-m","second"})
+    uncached(t,path)
+    testing.expect(t,strings.contains(command(t,path,{"whoami","Ana","desk"},server=server),"@ana"))
+    uncached(t,path)
+    command(t,path,{"clone","ana/game",fmt.tprintf("%s/copy",folder)},server=server)
+    uncached(t,path)
+    command(t,path,{"access","private","--project",root})
+    uncached(t,path)
+    other,e:=store.open(fmt.tprintf("%s/pc/store",folder))
+    if !testing.expect(t,e==.None) {return}
+    defer store.close(&other)
+    m:remote.Machine
+    if !testing.expect(t,remote.machine_open(&m,&other)==.None) {return}
+    defer remote.machine_close(&m)
+    Approver :: struct {t:^testing.T,path,server:string}
+    a:=Approver{t,path,server}
+    pe:=client.pair(&m,server,"pc",proc(user:rawptr,x:remote.Pair_Request) {
+        a:=(^Approver)(user)
+        testing.expect_value(a.t,command(a.t,a.path,{"approve",x.code},server=a.server),"pc joined @ana.")
+    },&a)
+    testing.expect_value(t,pe,vcs.Error.None)
 }
