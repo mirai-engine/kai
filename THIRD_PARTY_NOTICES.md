@@ -46,10 +46,14 @@ Parts of Kai are rewrites in Odin of the algorithms of these projects.
   © 2016-2025 Ginger Bill), <https://odin-lang.org>. The start of a process of
   `std/subprocess/subprocess_posix.odin`, altered.
 - **Zstandard 1.5.7** (BSD-3-Clause; © Meta Platforms, Inc. and affiliates),
-  <https://github.com/facebook/zstd>. MDC3's Huffman tables, bitstreams and histograms in
+  <https://github.com/facebook/zstd>. MDC4's Huffman tables, bitstreams and histograms in
   `std/compressor/data` are modified Odin ports of the upstream entropy code (`huf_compress.c`,
-  `huf_decompress.c`, `hist.c`, `bitstream.h` and `entropy_common.c`). See
-  `std/compressor/data/LICENSE-zstd.txt`.
+  `huf_decompress.c`, `hist.c`, `bitstream.h` and `entropy_common.c`). MDC4 also uses the concepts
+  of SIMD row hashing, sparse long-distance matching and repeating Huffman tables from Zstandard,
+  with Mirai's own layout and search. See `std/compressor/data/LICENSE-zstd.txt`.
+- **XZ Utils** (0BSD) and the **LZMA SDK** (public domain). The x86-64 and ARM64 branch address
+  transforms in `std/compressor/data/branch.odin` use the BCJ concept with original Odin SIMD
+  scanning, operand layout and reversible translations.
 
 The cuts of `store/chunk.odin` follow the published FastCDC 2020 algorithm (Xia et al., "The Design
 of Fast Content-Defined Chunking for Data Deduplication Based Storage Systems", IEEE TPDS 2020). It

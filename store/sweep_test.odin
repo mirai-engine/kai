@@ -369,7 +369,8 @@ a_scrub_tombstones_a_damaged_chunk :: proc(t:^testing.T) {
     testing.expect(t,result.damaged==1 && result.finished && result.chunks>=6,"the damaged chunk is found")
     damaged:=address_of_bytes(datas[1])
     testing.expect(t,!chunk_has(&s,damaged) && !chunk_has(&other,damaged),"no value reads it")
-    _,open_error:=object_open(&other,addresses[0])
+    opened,open_error:=object_open(&other,addresses[0])
+    object_close(&opened)
     testing.expect_value(t,open_error,Error.None)
     test_object_bytes(t,&other,addresses[2],datas[2])
     // Budgets go a part at a time and begin again at the end.
