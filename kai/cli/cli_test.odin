@@ -170,6 +170,7 @@ dispatch_personal_workflow :: proc(t:^testing.T) {
     both:=command(t,a,{"clean","--cache-max","1024","--remote","all","--project",root,"--json"})
     testing.expect(t,strings.contains(both,"retired") && strings.contains(both,"chunks"),both)
     command(t,a,{"access","public","--project",root})
+    command(t,c,{"clone","ana/game",fmt.tprintf("%s/public-copy",folder)},server=server)
     command(t,a,{"access","private","--project",root})
     invite:=command(t,a,{"members","invite","--project",root,"--role","reader","--days","2","--uses","2","--label","testing"})
     if _,valid:=authority.code_hash(invite);!testing.expect(t,valid,invite) {return}
@@ -345,6 +346,23 @@ command_said :: proc(t:^testing.T,path:string,args:[]string) -> (said:string,cod
     data:=make([]u8,16384,context.temp_allocator)
     n,_:=os.read(r,data)
     return string(data[:n]),code
+}
+
+@(test)
+whoami_sets_the_local_profile_offline :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-offline-profile")
+    if folder=="" {return}
+    path:=fmt.tprintf("%s/store",folder)
+    server:=vcs.server_text("127.0.0.1:1",vcs.identity_make().key)
+    said:=command(t,path,{"whoami","Ana","mac"},server=server)
+    testing.expect(t,strings.contains(said,"Ana on mac"),said)
+    s,e:=store.open(path)
+    if !testing.expect_value(t,e,store.Error.None) {return}
+    defer store.close(&s)
+    m:remote.Machine
+    if !testing.expect_value(t,remote.machine_open(&m,&s),vcs.Error.None) {return}
+    defer remote.machine_close(&m)
+    testing.expect(t,m.user_id=={} && m.name=="Ana" && m.device=="mac")
 }
 
 // An account is made by the command that asks for it alone, and only where a

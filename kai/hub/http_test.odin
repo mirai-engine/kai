@@ -452,7 +452,7 @@ http_session_file_validation :: proc(t:^testing.T) {
     defer delete(sv.web.sessions)
     id:=[32]u8{0=1}
     sv.web.sessions[id]={user={0=1},expires=1}
-    web_save(&sv,0)
+    web_save(&sv,web_snapshot(&sv,0))
     path:=fmt.tprintf("%s/web-sessions",root)
     data,e:=os.read_entire_file(path,context.temp_allocator)
     if !testing.expect(t,e==nil && len(data)==len(WEB_MAGIC)+32+size_of(Web_Record)) {return}
@@ -477,5 +477,14 @@ http_session_file_validation :: proc(t:^testing.T) {
         data[i]~=1
     }
     testing.expect(t,os.write_entire_file(path,data[:len(data)-1])==nil)
+    check(t,root)
+
+    // A failed logout write must not leave a valid snapshot for the next start.
+    testing.expect(t,os.write_entire_file(path,data)==nil)
+    temp:=fmt.tprintf("%s.new",path)
+    testing.expect(t,os.make_directory(temp)==nil)
+    testing.expect(t,os.write_entire_file(fmt.tprintf("%s/held",temp),{1})==nil)
+    web_forget(&HTTP_Request{sv=&sv,cookie=cookie})
+    testing.expect(t,!os.exists(path))
     check(t,root)
 }

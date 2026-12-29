@@ -1423,7 +1423,7 @@ every_line_of_a_device_stays_backed_up :: proc(t:^testing.T) {
     target,found:=shared_find(&pc.machine,link,b_name)
     testing.expectf(t,found && target==b,"%s names the sibling's line",b_name)
 
-    // A copy another version of Mirai kept counts as none until it is read again.
+    // A copy another version of Kai kept counts as none until it is read again.
     name:=fmt.tprintf("%s%s",remote.REFS_PREFIX,hex(link.repo[:]))
     held,doc,te:=vcs.told_get(&mac.s,name)
     testing.expect_value(t,te,vcs.Error.None)

@@ -101,7 +101,7 @@ the_device_seed_lives_beside_the_default_store :: proc(t:^testing.T) {
     home,_:=os.user_home_dir(context.temp_allocator)
     if !strings.has_prefix(os.base(home),"kai-test-") {return}
     if set,_:=os.lookup_env(store.HOME_ENV,context.temp_allocator);set!="" {return}
-    s,e:=store.open(store_root(context.temp_allocator))
+    s,e:=store.open(fmt.tprintf("%s/./",store_root(context.temp_allocator)))
     if !testing.expect_value(t,e,store.Error.None) {return}
     defer store.close(&s)
     device,made:=machine_identity(&s)

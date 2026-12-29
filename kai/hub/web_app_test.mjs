@@ -517,7 +517,11 @@ test('Google-only reauthentication confirms the account and preserves the pairin
       assert.equal(location.redirect,undefined)
       continue
     }
-    await assert.rejects(result,/Operación cancelada/)
+    context.toast=()=>assert.fail('Unexpected toast during redirect')
+    await assert.rejects(result,error=>{
+      context.report(error)
+      return true
+    })
     assert.equal(location.redirect,'https://accounts.google.com/test')
     assert.equal(storage.get('kai.google.return'),location.pathname)
   }
