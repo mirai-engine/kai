@@ -2,6 +2,7 @@ package cli
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -517,4 +518,33 @@ approved_device_resumes :: proc(t:^testing.T) {
         testing.expect_value(a.t,command(a.t,a.path,{"approve",x.code},server=a.server),"pc joined @ana.")
     },&a)
     testing.expect_value(t,pe,vcs.Error.None)
+}
+
+@(test)
+diff_releases_file_scratch :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-cli-diff")
+    if folder=="" {return}
+    root,s:=fmt.tprintf("%s/game",folder),fmt.tprintf("%s/store",folder)
+    os.make_directory_all(root)
+    command(t,s,{"init","--project",root})
+    data:=make([]u8,1<<20,context.temp_allocator)
+    for i in 0..<12 {
+        data[0]=u8(i)
+        testing.expect(t,os.write_entire_file(fmt.tprintf("%s/z%d.bin",root,i),data)==nil)
+    }
+    testing.expect(t,os.write_entire_file(fmt.tprintf("%s/a.txt",root),transmute([]u8)string("first line"))==nil)
+    command(t,s,{"commit","-m","assets","--project",root})
+    for args in ([][]string{{"diff","@-","--project",root,"--stat"},{"diff","@-","--project",root,"--json"}}) {
+        scratch:virtual.Arena
+        defer virtual.arena_destroy(&scratch)
+        context.temp_allocator=virtual.arena_allocator(&scratch)
+        reply:=command(t,s,args)
+        used:=virtual.arena_total_used(&scratch)
+        testing.expectf(t,used<8<<20,"diff retained %d bytes",used)
+        if args[4]=="--stat" {
+            testing.expect(t,strings.count(reply,"0 -> 1048576 bytes")==12 && strings.contains(reply,"a.txt +1 -0"),reply)
+        } else {
+            testing.expect(t,strings.count(reply,`"kind":"binary"`)==12 && strings.contains(reply,"first line"),reply)
+        }
+    }
 }
