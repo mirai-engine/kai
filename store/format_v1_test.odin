@@ -8,22 +8,19 @@ import "core:testing"
 import "core:time"
 import "kai:std/base"
 
-// The formats of the store of Kai v1.0 (docs/FORMAT.md), as bytes written
-// out here and in testdata/format_v1.pack, which no code of the store makes
-// again. A store of any later version reads them: when a format changes, its
-// vectors get a file of their own and the reading halves of these tests stay
-// as they are. The addresses of everything a commit signs rest on them, so a
-// test that fails here is a break of the format, never a vector to update.
+// The addresses of everything a commit signs rest on the cuts and node bytes.
+// The pack and frame vectors also pin the storage format of layout 7.
 
-@(private="file") V1_LAYOUT :: "mirai store 6\n"
+@(private="file") V1_LAYOUT :: "mirai store 7\n"
 @(private="file") V1_TIME :: 1_700_000_000_000_000_000 // ns
 @(private="file") V1_PACK := #load("testdata/format_v1.pack")
 @(private="file") V1_PACK_NAME :: "000102030405060708090a0b0c0d0e0f-00000000.pack"
 @(private="file") V1_TEXT :: "kai v1.0 golden chunk\n"
 @(private="file") V1_TEXT_ADDRESS :: "15d9800217a48ef11887d097196bd3b4514a6745de2bc08d069da87bd36bd9eb" // of the chunk V1_TEXT
 @(private="file") V1_TEXT_OBJECT :: "6275c07c97cbebbe936199793be14dd0c0831ed652ecdc0fd447999d82662cf6" // of the object that holds it
-@(private="file") V1_WORDS_ADDRESS :: "4843a98772acef5c442bcd49e9a7513200a6180df66ebe747e835d2a1ef3cc60" // of the chunk v1_words, in a frame of MDC3
-// 1024 bytes, k/16 at each k, as MDC3 packs a column.
+@(private="file") V1_WORDS_ADDRESS ::
+    "4843a98772acef5c442bcd49e9a7513200a6180df66ebe747e835d2a1ef3cc60" // v1_words
+// 1024 bytes, k/16 at each k, as MDC4 packs a column.
 @(private="file") V1_RAMP := [?]u8{
     0x01,0x40,0x40,0x01,0x01,0x40,0x00,0x00,0x2c,0x00,
     0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f,
@@ -35,7 +32,7 @@ import "kai:std/base"
 @(private="file") V1_WORDS_HEAD :: 64
 @(private="file") V1_WORDS_DATA :: 128
 
-// Text that MDC3 cuts into matches and codes by entropy.
+// Text that MDC4 cuts into matches and codes by entropy.
 @(private="file")
 v1_words :: proc() -> []u8 {
     words:=[?]string{"mesh","texture","level","stream","entity","cell","alpha","beta","light","shadow","=","\n"}
@@ -99,14 +96,13 @@ format_v1_cuts_and_addresses :: proc(t:^testing.T) {
     testing.expect(t,test_holds(&s,root,data),"the object reads as its bytes")
 }
 
-// Frames of the codec already on disk decode for ever. Its encoder may find
-// smaller ones, as no address covers them, but only ones this decoder reads.
+// The encoder may find smaller frames. Addresses cover only the decoded bytes.
 @(test)
-format_v1_mdc3_frames_decode :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"store-format-v1-mdc3");if folder=="" {return}
+format_v1_mdc4_frames_decode :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-format-v1-mdc4");if folder=="" {return}
     s,ok:=test_store(t,folder);if !ok {return}
     defer close(&s)
-    testing.expect(t,CODEC_NONE==0 && CODEC_MDC3==6)
+    testing.expect(t,CODEC_NONE==0 && CODEC_MDC4==7)
     ramp:[1024]u8
     for &b,k in ramp {b=u8(k/16)}
     c,error:=coder_new(&s)
@@ -114,16 +110,17 @@ format_v1_mdc3_frames_decode :: proc(t:^testing.T) {
     defer coder_free(&s,c)
     for x in ([]struct{frame,raw:[]u8}{{V1_RAMP[:],ramp[:]},{v1_words_frame(),v1_words()}}) {
         back:=make([]u8,len(x.raw),context.temp_allocator)
-        testing.expect_value(t,chunk_decode(&s,6,x.frame,back),Error.None)
+        testing.expect_value(t,chunk_decode(&s,7,x.frame,back),Error.None)
         testing.expect(t,string(back)==string(x.raw),"a frame of v1.0 decodes to its bytes")
         codec,stored:=frame_encode(c,x.raw)
         mem.zero_slice(back)
-        testing.expect(t,codec==6 && frame_decode(c,codec,stored,back)==.None && string(back)==string(x.raw),"what is encoded now decodes")
+        testing.expect(t,codec==7 && frame_decode(c,codec,stored,back)==.None &&
+            string(back)==string(x.raw),"what is encoded now decodes")
     }
 }
 
 // A sealed pack of v1.0 opens and reads, and the same writes make it again
-// byte for byte: a chunk as it is, one in a frame of MDC3, the node of an
+// byte for byte: a chunk as it is, one in a frame of MDC4, the node of an
 // object, a ref, a touch, their commits, the trailer and the footer.
 @(test)
 format_v1_pack :: proc(t:^testing.T) {
@@ -153,7 +150,7 @@ format_v1_pack :: proc(t:^testing.T) {
         buffer:[4096]u8
         address,_:=parse_hex(V1_WORDS_ADDRESS)
         bytes,read:=chunk_read(&s,address,buffer[:])
-        testing.expect(t,read==.None && string(bytes)==string(words),"the chunk in a frame of MDC3 reads")
+        testing.expect(t,read==.None && string(bytes)==string(words),"the MDC4 frame reads")
     }
 
     // What the same writes leave now.
@@ -163,7 +160,8 @@ format_v1_pack :: proc(t:^testing.T) {
         if !testing.expect_value(t,error,Error.None) {return}
         for &b,i in s.state.writer.id {b=u8(i)}
         at:=time.Time{_nsec=V1_TIME}
-        testing.expect_value(t,chunk_put_frame(&s,address_of_bytes(words),6,v1_words_frame(),words,at),Error.None)
+        testing.expect_value(t,
+            chunk_put_frame(&s,address_of_bytes(words),7,v1_words_frame(),words,at),Error.None)
         root,put_error:=put(&s,transmute([]u8)string(V1_TEXT),at)
         testing.expect_value(t,put_error,Error.None)
         testing.expect_value(t,ref_set(&s,"golden","v1",root,at),Error.None)
