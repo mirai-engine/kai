@@ -150,3 +150,23 @@ a_conditioner_makes_a_socket_a_distant_one :: proc(t: ^testing.T) {
     _, _, ok := udp_receive(&b, buffer[:])
     testing.expect(t, ok, "the last datagram goes")
 }
+
+@(test)
+a_stepped_conditioner_times_both_directions_by_its_clock :: proc(t: ^testing.T) {
+    n: Sim_Network
+    if !testing.expect(t, sim_init(&n, 1)) { return }
+    defer sim_destroy(&n)
+    c: Conditioner
+    if !testing.expect(t, conditioner_init(&c, sim_transport(&n, 0), {latency = 0.035, jitter = 0.008})) { return }
+    defer conditioner_destroy(&c)
+    now := f64(10)
+    c.clock = &now
+    link := conditioner_transport(&c)
+    one := [1]Datagram{{address_memory(0), []u8{1}}}
+    link.send(link.data, one[:])
+    for step in ([]struct {ms, out, received: int}{{26,0,0},{44,1,0},{70,1,0},{88,1,1}}) {
+        now = 10 + f64(step.ms)/1000
+        testing.expect_value(t, link.receive(link.data, one[:]), step.received)
+        testing.expect_value(t, int(c.out.stats.delivered), step.out)
+    }
+}
