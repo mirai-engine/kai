@@ -74,6 +74,7 @@ removing it from the server.
 ```sh
 kai signup --handle ana --name "Ana Torres" --device laptop   # create an account
 kai whoami
+kai repos [--json]
 kai login --device pc            # on a second device: shows a code, valid for 10 minutes
 kai approve ABCD-EFGH            # on the first one, with the actual code
 ```

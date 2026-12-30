@@ -129,7 +129,13 @@ dispatch_personal_workflow :: proc(t:^testing.T) {
     if !testing.expect_value(t,pe,vcs.Error.None) {return}
     testing.expect(t,strings.contains(command(t,b,{"login"}),"asus (this device)"))
     command(t,b,{"clone","game",other})
-    testing.expect(t,strings.contains(command(t,a,{"whoami"}),"asus"))
+    who:=command(t,a,{"whoami"})
+    testing.expect(t,strings.contains(who,"asus") && strings.contains(who,"Storage ") && strings.contains(who," / "),who)
+    list:=command(t,b,{"repos","--json"})
+    repos:[]struct {repo_id,name,owner,visibility:string}
+    testing.expect(t,json.unmarshal(transmute([]u8)list,&repos,allocator=context.temp_allocator)==nil,list)
+    testing.expect(t,len(repos)==1 && repos[0].owner=="ana" && repos[0].name=="game" &&
+                     repos[0].visibility=="private" && len(repos[0].repo_id)==32,list)
     status:client.Status_Report
     branch:client.Branch_Report
     st:=command(t,a,{"status","--json","--project",root})

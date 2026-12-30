@@ -58,6 +58,11 @@ personal_repo_pair_invite_and_transfer_across_restarts :: proc(t:^testing.T) {
         defer remote.session_close(&push)
         testing.expect_value(t,remote.push_head(&push,a.store,repo,main,nil),kai.Error.None)
     }
+    for owner in ([2]kai.Team_Id{{},kai.Team_Id(user)}) {
+        usage,ue:=remote.team_usage(&l,owner)
+        testing.expect(t,ue==.None && usage.repo_bytes>0 && usage.repo_limit==QUOTA &&
+                         usage.cache_bytes==0 && usage.cache_limit==0)
+    }
     event,ee:=remote.event_wait(&l,2*time.Second)
     testing.expect(t,ee==.None && event.kind==.Refs && event.repo==repo && event.team=={})
     testing.expect_value(t,remote.machine_user_device_revoke(a,b.identity.key),kai.Error.None)
@@ -90,6 +95,8 @@ personal_repo_pair_invite_and_transfer_across_restarts :: proc(t:^testing.T) {
     doc,de:=remote.machine_repo(a,repo)
     testing.expect(t,de==.None && doc.owner==test_owner(team))
     testing.expect_value(t,remote.machine_connect(c,&l),kai.Error.None)
+    _,other:=remote.team_usage(&l,kai.Team_Id(user))
+    testing.expect(t,other!=.None)
     refs,re:=remote.machine_refs_sync(c,&l,repo)
     testing.expect(t,re==.None && len(refs.heads)==1 && refs.heads[0].target==main)
     testing.expect_value(t,remote.machine_repo_member_remove(a,repo,c.user_id),kai.Error.None)

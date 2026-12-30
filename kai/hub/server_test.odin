@@ -1994,7 +1994,7 @@ a_push_over_the_quota_is_refused_before_it_uploads :: proc(t:^testing.T) {
     counted:remote.Progress
     a.l.progress=&counted
     e:=remote.push_head(&a.l,&a.s,repo,large,nil)
-    testing.expectf(t,e==.No_Space && a.l.refusal==.Full && strings.contains(a.l.why,"left on the server"),"a push past the quota is refused: %v %v %s",e,a.l.refusal,a.l.why)
+    testing.expectf(t,e==.No_Space && a.l.refusal==.Full && strings.contains(a.l.why,"owner quota or server disk space"),"a push past the quota is refused: %v %v %s",e,a.l.refusal,a.l.why)
     testing.expect_value(t,counted.total,0)
     testing.expect_value(t,counted.chunks,0)
     chunks:=chunks_of(t,&a.s,large)
