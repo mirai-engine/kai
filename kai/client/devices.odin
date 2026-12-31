@@ -77,9 +77,24 @@ own_target :: proc(p:^Project,t:^remote.Machine,wip:bool) -> (at:vcs.Revision,na
 
 // Refresh only this workspace's server state. Local status and history
 // remain available when the server is offline.
-refresh :: proc(p:^Project,t:^remote.Machine) -> vcs.Error {
+refresh :: proc(p:^Project,t:^remote.Machine) -> (error:vcs.Error) {
+    p.remote_checked,p.offline=false,false
     l,ok:=remote.machine_link_of(t,p.workspace.repo.id)
     if !ok {return .None}
+    paused:=vcs.workspace_pause(&p.workspace)
+    defer resume_workspace(&paused,&error)
+    return refresh_repo(p,t,l)
+}
+
+// The CLI can ask before it even opens the workspace.
+refresh_repo :: proc(p:^Project,t:^remote.Machine,l:remote.Link) -> vcs.Error {
+    e:=refresh_link(t,l)
+    p.remote_checked,p.offline=e==.None,e==.Unreachable
+    return e
+}
+
+@(private)
+refresh_link :: proc(t:^remote.Machine,l:remote.Link) -> vcs.Error {
     se:remote.Session
     repo_connect(t,l,&se,within=BACKUP_WAIT) or_return
     defer remote.session_close(&se)

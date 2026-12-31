@@ -249,7 +249,9 @@ Head_View :: struct {
 
 // The heads the server keeps of this device in the workspace's
 // repository, the oldest backup first, as it says now.
-heads :: proc(p:^Project,t:^remote.Machine,out:^[dynamic]Head_View,allocator:=context.temp_allocator,cancel:^bool=nil) -> vcs.Error {
+heads :: proc(p:^Project,t:^remote.Machine,out:^[dynamic]Head_View,allocator:=context.temp_allocator,cancel:^bool=nil) -> (error:vcs.Error) {
+    paused:=vcs.workspace_pause(&p.workspace)
+    defer resume_workspace(&paused,&error)
     l:=project_of(p,t) or_return
     se:remote.Session
     remote.machine_dial(t,l.server,&se,cancel) or_return
@@ -288,6 +290,8 @@ heads_view :: proc(p:^Project,t:^remote.Machine,se:^remote.Session,l:remote.Link
 // machine's log, when they are in it, and nowhere else. One a branch or a
 // workspace goes on with goes up again with the next backup.
 heads_retire :: proc(p:^Project,t:^remote.Machine,text:string,cancel:^bool=nil) -> (retired:int,error:vcs.Error) {
+    paused:=vcs.workspace_pause(&p.workspace)
+    defer resume_workspace(&paused,&error)
     l:=project_of(p,t) or_return
     writer(t,l) or_return
     se:remote.Session
@@ -317,9 +321,12 @@ heads_retire :: proc(p:^Project,t:^remote.Machine,text:string,cancel:^bool=nil) 
 // Only the old working line can have been abandoned. Other workspaces
 // may have been rebased by the same operation and still need their backups.
 @(private)
-backup_abandoned :: proc(w:^vcs.Workspace,t:^remote.Machine,previous:vcs.Revision) {
+backup_abandoned :: proc(w:^vcs.Workspace,t:^remote.Machine,previous:vcs.Revision) -> (error:vcs.Error) {
     if previous==vcs.repo_working(&w.repo) {return}
     why:=t.why
     defer t.why=why
+    paused:=vcs.workspace_pause(w)
+    defer resume_workspace(&paused,&error)
     backup_end(w.repo.s,t,w.repo.id,{previous})
+    return
 }

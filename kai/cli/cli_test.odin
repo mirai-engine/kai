@@ -6,6 +6,7 @@ import "core:mem/virtual"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:thread"
 import "core:sync"
 import vcs "kai:kai"
 import "kai:kai/authority"
@@ -40,7 +41,7 @@ command_lock:sync.Mutex
 // Capture a single short reply, including the real pairing and invitation
 // codes. Every invocation reopens the machine and workspace from disk.
 @(private)
-command :: proc(t:^testing.T,path:string,args:[]string,loc:=#caller_location,server:="") -> string {
+command :: proc(t:^testing.T,path:string,args:[]string,loc:=#caller_location,server:="",expected:=0) -> string {
     all:=make([dynamic]string,context.temp_allocator)
     append(&all,..args)
     append(&all,"--store",path)
@@ -61,7 +62,7 @@ command :: proc(t:^testing.T,path:string,args:[]string,loc:=#caller_location,ser
     os.close(w)
     data:=make([]u8,16384,context.temp_allocator)
     n,_:=os.read(r,data)
-    testing.expectf(t,code==0,"%v returned %d",args,code,loc=loc)
+    testing.expectf(t,code==expected,"%v returned %d",args,code,loc=loc)
     return strings.trim_space(string(data[:n]))
 }
 
@@ -145,7 +146,7 @@ dispatch_personal_workflow :: proc(t:^testing.T) {
     testing.expect(t,len(status.repo_id)==32 && status.repo_id==branch.repo_id && status.owner=="ana" && status.personal && status.owner==branch.owner && status.server==branch.server && status.can_push && branch.can_push,br)
     plain_branches:=command(t,a,{"branch","--project",root})
     testing.expect(t,strings.count(plain_branches,"main")==1 && strings.contains(plain_branches,"(synced)"),plain_branches)
-    command(t,a,{"branch","work","--project",root})
+    command(t,a,{"branch","work","--here","--project",root})
     testing.expect(t,strings.contains(command(t,a,{"branch","--project",root}),"(local only)"))
     command(t,a,{"push","-m","work","--project",root})
     command(t,a,{"branch","work","--remote","--protect","--project",root})
@@ -552,5 +553,79 @@ diff_releases_file_scratch :: proc(t:^testing.T) {
         } else {
             testing.expect(t,strings.count(reply,`"kind":"binary"`)==12 && strings.contains(reply,"first line"),reply)
         }
+    }
+}
+
+@(test)
+parallel_queries_and_timeout :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-queries")
+    root,path:=fmt.tprintf("%s/game",folder),fmt.tprintf("%s/store",folder)
+    os.make_directory_all(root)
+    command(t,path,{"init","--project",root})
+    command(t,path,{"commit","--project",root,"-m","base"})
+    {
+        // run() uses process-wide stdout. Hold the capture lock once for
+        // the whole parallel group, never around an individual query.
+        sync.mutex_lock(&command_lock)
+        defer sync.mutex_unlock(&command_lock)
+        file,e:=os.open(fmt.tprintf("%s/replies",folder),{.Create,.Write})
+        if !testing.expect(t,e==nil) {return}
+        defer os.close(file)
+        previous:=os.stdout
+        os.stdout=file
+        defer os.stdout=previous
+        Query :: struct {verb,path,root:string,failures:int,worker:^thread.Thread}
+        jobs:[4]Query
+        for verb,i in ([4]string{"status","log","branch","diff"}) {
+            job:=&jobs[i]
+            job.verb,job.path,job.root=verb,path,root
+            job.worker=thread.create_and_start_with_poly_data(job,proc(job:^Query) {
+                defer vcs.thread_end()
+                for _ in 0..<8 {
+                    if run({job.verb,"--json","--project",job.root,"--store",job.path})!=0 {job.failures+=1}
+                }
+            })
+        }
+        for job in jobs {
+            thread.join(job.worker)
+            thread.destroy(job.worker)
+        }
+        for job in jobs {testing.expectf(t,job.failures==0,"%s failed %d times",job.verb,job.failures)}
+    }
+    wrong:=command(t,fmt.tprintf("%s/wrong",folder),{"status","--project",root,"--json"},expected=1)
+    testing.expect(t,strings.contains(wrong,`"error":"other_store"`) && strings.contains(wrong,"store_version") && !strings.contains(wrong,"--reset"),wrong)
+    s,e:=store.open(path)
+    if !testing.expect_value(t,e,store.Error.None) {return}
+    defer store.close(&s)
+    p:client.Project
+    if !testing.expect_value(t,client.project_open(&p,root,&s),vcs.Error.None) {return}
+    defer client.project_close(&p)
+    reply:=command(t,path,{"commit","--project",root,"--json","-m","blocked"},expected=1)
+    testing.expect(t,strings.contains(reply,`"error":"workspace_busy"`) && strings.contains(reply,`"ran":false`) && strings.contains(reply,root),reply)
+}
+
+@(test)
+conflict_replies :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-conflicts")
+    root,path:=fmt.tprintf("%s/game",folder),fmt.tprintf("%s/store",folder)
+    os.make_directory_all(root)
+    file:=fmt.tprintf("%s/same.txt",root)
+    testing.expect(t,os.write_entire_file(file,transmute([]u8)string("base"))==nil)
+    command(t,path,{"init","--project",root})
+    command(t,path,{"commit","--project",root,"-m","base"})
+    command(t,path,{"branch","task","--here","--project",root})
+    testing.expect(t,os.write_entire_file(file,transmute([]u8)string("task"))==nil)
+    command(t,path,{"commit","--project",root,"-m","task"})
+    command(t,path,{"switch","main","--project",root})
+    testing.expect(t,os.write_entire_file(file,transmute([]u8)string("main"))==nil)
+    dirty:=command(t,path,{"land","task","--project",root,"--json"},expected=1)
+    testing.expect(t,strings.contains(dirty,`"error":"dirty_workspace"`),dirty)
+    command(t,path,{"commit","--project",root,"-m","main"})
+    stale:=command(t,path,{"land","task","--expect-target","stale","--project",root,"--json"},expected=1)
+    testing.expect(t,strings.contains(stale,`"error":"target_changed"`),stale)
+    for verb in ([]string{"land","merge"}) {
+        reply:=command(t,path,{verb,"task","--project",root,"--json"},expected=1)
+        testing.expect(t,strings.contains(reply,`"error":"merge_conflicts"`) && strings.contains(reply,`"conflicts":1`) &&
+            strings.contains(reply,`"conflict_paths":["same.txt"]`),reply)
     }
 }

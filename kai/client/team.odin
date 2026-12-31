@@ -56,6 +56,8 @@ repo_link_of :: proc(repo:vcs.Repo_Id,t:^remote.Machine,root:="",host:=Host{}) -
 
 // First push reuses the local id, so a retry can recover a lost reply.
 project_join :: proc(p:^Project,t:^remote.Machine,owner:authority.Owner,visibility:authority.Visibility) -> (l:remote.Link,error:vcs.Error) {
+    paused:=vcs.workspace_pause(&p.workspace)
+    defer resume_workspace(&paused,&error)
     r:=&p.workspace.repo
     if _,ok:=remote.machine_link_of(t,r.id);ok {return {},.Invalid_Argument}
     se:remote.Session
@@ -214,8 +216,7 @@ Pulled :: struct {
 // Brings what another machine shared and takes it into the working copy. From
 // the server come the refs of the repository, the history of what they name,
 // the files of target (a shared branch or the person@device of a machine's
-// newest commit; "" is the shared one of the branch the workspace is on, main
-// when the team shares none) and, where it and the working copy both moved,
+// newest commit; "" is the shared branch of this workspace) and, where it and the working copy both moved,
 // the files of what they started from; a file of any other commit stays there
 // until something reads it (files_ensure). Then integrate merges target in.
 // With the server away it takes target as an earlier pull brought it, and
@@ -227,6 +228,8 @@ pull :: proc(p:^Project,t:^remote.Machine,target:string,changed:^[dynamic]string
     // took it off the disk too.
     gone:=len(remote.obliterated(t.store,l.repo))
     defer gone_reclaim(t,l.repo,gone)
+    paused:=vcs.workspace_pause(&p.workspace)
+    defer resume_workspace(&paused,&error)
     se:remote.Session
     counted:remote.Progress
     if e:=repo_connect(t,l,&se,cancel);e==.None {
@@ -244,9 +247,10 @@ pull :: proc(p:^Project,t:^remote.Machine,target:string,changed:^[dynamic]string
         // An implicit pull must never choose a stranger's device named "main".
         name=strings.clone(branch_current(&p.workspace),context.temp_allocator)
         at,shared=branch_shared(p,t,name)
-        if !shared {
-            name=vcs.BRANCH_DEFAULT
-            at,shared=branch_shared(p,t,name)
+        if !shared && name!="" && name!=vcs.BRANCH_DEFAULT {
+            pulled.name,pulled.revision=name,vcs.repo_working(&p.workspace.repo)
+            t.why=fmt.tprintf("%s has no shared branch. Push it first or name an explicit pull target",name)
+            return pulled,pulled.offline?.Unreachable:.Missing
         }
         if !shared || reaches(t.store,{vcs.repo_working(&p.workspace.repo)},at) {
             other,device:=own_target(p,t,false) or_return
@@ -256,6 +260,7 @@ pull :: proc(p:^Project,t:^remote.Machine,target:string,changed:^[dynamic]string
     pulled.name=name
     if allow_empty && !shared && !pulled.offline && len(refs.branches)==0 && len(refs.heads)==0 {
         pulled.revision,pulled.up_to_date=vcs.repo_working(&p.workspace.repo),true
+        vcs.workspace_resume(&paused) or_return
         private_pull(p,t,&se,l.repo,refs.private_overlay,changed,&pulled) or_return
         return
     }
@@ -264,9 +269,10 @@ pull :: proc(p:^Project,t:^remote.Machine,target:string,changed:^[dynamic]string
         return pulled,.Missing
     }
     if !pulled.offline {files_merging(p,t,&se,l,at) or_return}
+    vcs.workspace_resume(&paused) or_return
     integrated,e:=integrate(p,t,at,name,changed)
     if e!=.None && pulled.offline {t.why=fmt.tprintf("the server does not answer, and %s",t.why)}
-    pulled.revision,pulled.conflicts,pulled.up_to_date=integrated.revision,integrated.conflicts,integrated.up_to_date
+    pulled.revision,pulled.conflicts,pulled.up_to_date=integrated.revision,integrated.conflicts,!pulled.offline && integrated.up_to_date
     if e==.None && !pulled.offline {private_pull(p,t,&se,l.repo,refs.private_overlay,changed,&pulled) or_return}
     return pulled,e
 }
@@ -347,7 +353,7 @@ files_bring :: proc(t:^remote.Machine,se:^remote.Session,w:^vcs.Workspace,l:remo
 // this machine never stood on needs first, with its history when that is
 // what the server said last and did not send yet. It asks the server nothing
 // when they are here.
-files_ensure :: proc(p:^Project,t:^remote.Machine,revision:vcs.Revision,progress:^remote.Progress=nil,cancel:^bool=nil) -> vcs.Error {
+files_ensure :: proc(p:^Project,t:^remote.Machine,revision:vcs.Revision,progress:^remote.Progress=nil,cancel:^bool=nil) -> (error:vcs.Error) {
     s:=p.workspace.repo.s
     l,linked:=remote.machine_link_of(t,p.workspace.repo.id)
     if linked {gone_take(t,&p.workspace,l) or_return}
@@ -358,6 +364,8 @@ files_ensure :: proc(p:^Project,t:^remote.Machine,revision:vcs.Revision,progress
         t.why="files of that commit are not on this machine, and the project is not linked to a server"
         return .Missing
     }
+    paused:=vcs.workspace_pause(&p.workspace)
+    defer resume_workspace(&paused,&error)
     se:remote.Session
     repo_connect(t,l,&se,cancel) or_return
     defer remote.session_close(&se)
@@ -420,6 +428,8 @@ push :: proc(p:^Project,t:^remote.Machine,options:Push_Options,changed:^[dynamic
         t.why=why
         return {},{},.Invalid_Argument
     }
+    paused:=vcs.workspace_pause(&p.workspace)
+    defer resume_workspace(&paused,&error)
     l:=push_link(p,t,options) or_return
     writer(t,l) or_return
     gone:=options.retry?len(remote.obliterated(t.store,l.repo)):0
@@ -434,16 +444,20 @@ push :: proc(p:^Project,t:^remote.Machine,options:Push_Options,changed:^[dynamic
     // predecessor, even when a device happens to have the same name.
     if at:=authority.refs_branch(&refs,name);options.retry && at!={} {
         files_merging(p,t,&se,l,at) or_return
+        vcs.workspace_resume(&paused) or_return
         integrate(p,t,at,name,changed) or_return
         push_conflicts(p,t,fmt.tprintf("the pull took %s, and ",name)) or_return
     }
+    vcs.workspace_resume(&paused) or_return
     push_descends(p,t,&refs,name,vcs.repo_working(r)) or_return
     if (remote.machine_repo(t,l.repo) or_return).visibility==.Public {
         secrets_refuse(r.s,&r.graph,t,"the push",{authority.refs_branch(&refs,name)},vcs.repo_working(r),vcs.repo_working(r)) or_return
     }
     closes:bool
     revision,closes=push_closed(p,t,options.closing) or_return
+    paused=vcs.workspace_pause(w)
     if error=push_send(p,t,&se,l,&refs,name,revision);error!=.None {return {},{},error}
+    vcs.workspace_resume(&paused) or_return
     if closes {
         if _,e:=close_as(w,revision);e!=.None {
             t.why=fmt.tprintf("%s is pushed, and this machine did not record it as committed (%s): kai pull%s does",name,vcs.error_text(e),p.host.hints.pull)
@@ -456,6 +470,7 @@ push :: proc(p:^Project,t:^remote.Machine,options:Push_Options,changed:^[dynamic
         }
         return revision,{},e
     }
+    paused=vcs.workspace_pause(w)
     heads_settle(r.s,t,&se,l,revision)
     pushed=pushed_of(&se)
     pushed.branch=name
@@ -791,7 +806,7 @@ drop :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]string,a
     vcs.workspace_update(w) or_return
     line,_,_:=strings.partition(c.description,"\n")
     said=fmt.tprintf("Dropped commit %s%s: kai undo brings it back.",text,line!=""?fmt.tprintf(" (%s)",line):"")
-    backup_abandoned(w,t,previous)
+    backup_abandoned(w,t,previous) or_return
     if n:=len(w.state.conflicts);n>0 {said=fmt.tprintf("%s Your changes conflict without it in %d %s: kai resolve lists and settles what does.",said,n,n==1?"file":"files")}
     return said,files_changed(w,before,changed,allocator)
 }
@@ -1367,6 +1382,8 @@ pull_revision :: proc(p:^Project,t:^remote.Machine,target:vcs.Revision,progress:
     l:=project_of(p,t) or_return
     gone:=len(remote.obliterated(t.store,l.repo))
     defer gone_reclaim(t,l.repo,gone)
+    paused:=vcs.workspace_pause(&p.workspace)
+    defer resume_workspace(&paused,&error)
     se:remote.Session
     repo_connect(t,l,&se,cancel) or_return
     defer remote.session_close(&se)
@@ -1376,6 +1393,7 @@ pull_revision :: proc(p:^Project,t:^remote.Machine,target:vcs.Revision,progress:
     files_merging(p,t,&se,l,target) or_return
     refs,_,re:=remote.refs_read(&se,l.repo)
     if re!=.None {return pulled,remote.machine_said(t,&se,re)}
+    vcs.workspace_resume(&paused) or_return
     integrated:=integrate(p,t,target,"live",nil) or_return
     pulled.revision,pulled.conflicts,pulled.up_to_date=integrated.revision,integrated.conflicts,integrated.up_to_date
     private_pull(p,t,&se,l.repo,refs.private_overlay,nil,&pulled) or_return

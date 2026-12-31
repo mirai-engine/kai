@@ -17,6 +17,8 @@ Proposal_Request :: struct {
 }
 
 proposal_list :: proc(p:^Project,t:^remote.Machine) -> (list:[]authority.Proposal,error:vcs.Error) {
+    paused:=vcs.workspace_pause(&p.workspace)
+    defer resume_workspace(&paused,&error)
     l:=project_of(p,t) or_return
     se:remote.Session
     repo_connect(t,l,&se) or_return
@@ -34,6 +36,8 @@ proposal_upload :: proc(p:^Project,t:^remote.Machine,se:^remote.Session,l:remote
     push_conflicts(p,t,"") or_return
     if why:=push_refused(p);why!="" {t.why=why;return {},.Invalid_Argument}
     head,_=push_closed(p,t,"") or_return
+    paused:=vcs.workspace_pause(&p.workspace)
+    defer resume_workspace(&paused,&error)
     refs:=remote.machine_refs_sync(t,se,l.repo) or_return
     doc,_,e:=remote.repo_read(se,l.repo)
     if e!=.None {return {},remote.machine_said(t,se,e)}
@@ -47,6 +51,8 @@ proposal_upload :: proc(p:^Project,t:^remote.Machine,se:^remote.Session,l:remote
 
 proposal :: proc(p:^Project,t:^remote.Machine,q:Proposal_Request) -> (doc:authority.Proposal,error:vcs.Error) {
     l:=project_of(p,t) or_return
+    paused:=vcs.workspace_pause(&p.workspace)
+    defer resume_workspace(&paused,&error)
     se:remote.Session
     repo_connect(t,l,&se) or_return
     defer remote.session_close(&se)
@@ -65,6 +71,7 @@ proposal :: proc(p:^Project,t:^remote.Machine,q:Proposal_Request) -> (doc:author
             files_bring(t,&se,&p.workspace,l,head,nil) or_return
             // An ordinary detached switch snapshots local changes and keeps
             // the current branch where it was.
+            vcs.workspace_resume(&paused) or_return
             _=switch_to(p,t,{parents={head}},nil) or_return
         }
     case .New,.Submit:
@@ -82,7 +89,11 @@ proposal :: proc(p:^Project,t:^remote.Machine,q:Proposal_Request) -> (doc:author
                 return {},.Missing
             }
         }
-        if q.action==.Submit || q.submit {head=proposal_upload(p,t,&se,l) or_return}
+        if q.action==.Submit || q.submit {
+            vcs.workspace_resume(&paused) or_return
+            head=proposal_upload(p,t,&se,l) or_return
+            paused=vcs.workspace_pause(&p.workspace)
+        }
         if q.action==.New {
             doc,error=remote.proposal_create(&se,repo,q.message,q.body,q.target==""?vcs.BRANCH_DEFAULT:q.target)
             if error!=.None || !q.submit {return doc,remote.machine_said(t,&se,error)}

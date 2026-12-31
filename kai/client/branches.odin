@@ -145,6 +145,26 @@ branch_closed :: proc(w:^vcs.Workspace,t:^remote.Machine,name:string) -> vcs.Err
 // where the workspace holds all of it.
 branch_new :: proc(p:^Project,t:^remote.Machine,name:string) -> vcs.Error {
     w:=&p.workspace
+    if branch_current(w)==BRANCH_DEFAULT {
+        if _,linked:=remote.machine_link_of(t,w.repo.id);linked {
+            snapshot_said(w,t) or_return
+            if local,e:=revision_find(w,BRANCH_DEFAULT);e==.None {
+                base:=main_base(p,t,local,false) or_return
+                if base!=local {
+                    // In-place creation carries existing edits to the branch.
+                    // Advancing main must never take those edits with it.
+                    c:=vcs.commit_get(w.repo.s,vcs.repo_working(&w.repo),context.temp_allocator) or_return
+                    if vcs.commit_empty(&w.repo,&c) or_return {main_advance(p,t,local,base) or_return}
+                }
+            }
+        }
+    }
+    return branch_new_here(p,t,name)
+}
+
+@(private)
+branch_new_here :: proc(p:^Project,t:^remote.Machine,name:string) -> vcs.Error {
+    w:=&p.workspace
     r:=&w.repo
     branch_name_check(t,name) or_return
     snapshot_said(w,t) or_return
@@ -182,6 +202,8 @@ branch_remove :: proc(p:^Project,t:^remote.Machine,name:string) -> (backup:Backu
         }
     }
     at:=branch_take(w,t,name) or_return
+    paused:=vcs.workspace_pause(&p.workspace)
+    defer resume_workspace(&paused,&error)
     return backup_end(r.s,t,r.id,at),.None
 }
 
@@ -461,4 +483,119 @@ branch_open :: proc(p:^Project,t:^remote.Machine,name:string) -> vcs.Error {
     plan:=switch_plan(p,t,name) or_return
     _,e:=switch_to(p,t,plan,nil)
     return e
+}
+
+// Return the latest safe base for main. The server tip may advance this
+// machine, never discard its unpublished work. Landing requires a live check.
+@(private)
+main_base :: proc(p:^Project,t:^remote.Machine,local:vcs.Revision,required:bool) -> (base:vcs.Revision,error:vcs.Error) {
+    base=local
+    if _,linked:=remote.machine_link_of(t,p.workspace.repo.id);!linked {return}
+    if e:=refresh(p,t);e!=.None {
+        if e==.Unreachable {
+            if !required {t.why="";return}
+            t.why="offline: local branch work is preserved. Retry once connected to land on main"
+        }
+        return {},e
+    }
+    shared,ok:=branch_shared(p,t,BRANCH_DEFAULT)
+    if !ok || local==shared {return}
+    r:=&p.workspace.repo
+    if local!={} {
+        vcs.graph_extend(&r.graph,r.s,{local,shared}) or_return
+        if vcs.graph_is_ancestor(&r.graph,shared,local) {return}
+        if !vcs.graph_is_ancestor(&r.graph,local,shared) {
+            t.why="local and shared main have diverged. Reconcile them before continuing"
+            return {},.Target_Changed
+        }
+    }
+    return shared,.None
+}
+
+// Check the working copy again after fetching files. Never fold local edits
+// into an automatic advance.
+@(private)
+advance_clean :: proc(p:^Project,t:^remote.Machine,name:string,old,next:vcs.Revision) -> vcs.Error {
+    w:=&p.workspace
+    files_ensure(p,t,next) or_return
+    snapshot_said(w,t) or_return
+    c:=vcs.commit_get(w.repo.s,vcs.repo_working(&w.repo),context.temp_allocator) or_return
+    if branch_current(w)!=name || (len(c.parents)>0?c.parents[0]:vcs.Revision{})!=old {return .Target_Changed}
+    if !(vcs.commit_empty(&w.repo,&c) or_return) {return .Dirty_Workspace}
+    _,e:=vcs.workspace_new(w,{next},take={verify=true,expected=old,target=name})
+    return e
+}
+
+// Update main where it is open, or move a closed main in one repository turn.
+@(private)
+main_advance :: proc(p:^Project,t:^remote.Machine,old,next:vcs.Revision) -> (error:vcs.Error) {
+    w:=&p.workspace
+    if branch_current(w)==BRANCH_DEFAULT {return advance_clean(p,t,BRANCH_DEFAULT,old,next)}
+    if folder,open:=vcs.branch_folder(&w.repo,BRANCH_DEFAULT);open {
+        paused:=vcs.workspace_pause(w)
+        defer resume_workspace(&paused,&error)
+        other:=new(Project,context.temp_allocator)
+        project_open(other,folder,w.repo.s,p.host) or_return
+        defer project_close(other)
+        return advance_clean(other,t,BRANCH_DEFAULT,old,next)
+    }
+    return vcs.branch_advance(&w.repo,BRANCH_DEFAULT,old,next)
+}
+
+Branch_Opened :: struct {
+    branch,path,revision,from:string,
+    cloned_bytes,copied_bytes:u64,
+    remote_checked,offline:bool,
+}
+
+// A new isolated checkout starts directly at the selected revision. Avoid
+// checking out the current branch first, especially for a large unrelated tree.
+branch_start :: proc(p:^Project,t:^remote.Machine,name,from,folder:string,here:bool) -> (out:Branch_Opened,error:vcs.Error) {
+    w:=&p.workspace
+    r:=&w.repo
+    branch_name_check(t,name) or_return
+    snapshot_said(w,t) or_return
+    if here && from=="" {
+        ref:=strings.clone(branch_current(w),context.temp_allocator)
+        branch_new(p,t,name) or_return
+        at:=revision_find(w,name) or_return
+        return {branch=name,path=w.root,revision=revision_text(at),from=ref,remote_checked=p.remote_checked,offline=p.offline},.None
+    }
+    existing:=vcs.view_branch(&r.view,name)!=nil
+    if existing && (here || from!="") {
+        t.why=fmt.tprintf("%s already exists. Use kai switch %s or open it without --from",name,name)
+        return {},.Invalid_Argument
+    }
+    ref:=from
+    if ref=="" {ref=existing?name:strings.clone(branch_current(w),context.temp_allocator)}
+    if ref=="" {ref="@-"}
+    if strings.has_suffix(ref,REMOTE_SUFFIX) {refresh(p,t) or_return}
+    at:=revision_resolve(p,t,ref) or_return
+    if ref==BRANCH_DEFAULT {
+        base:=main_base(p,t,at,false) or_return
+        if base!=at {
+            main_advance(p,t,at,base) or_return
+            at=base
+        }
+    }
+    if other,shared:=branch_shared(p,t,name);shared && !existing {
+        if from!="" || here {t.why="a shared branch already has that name";return {},.Invalid_Argument}
+        at,ref=other,fmt.tprintf("%s%s",name,REMOTE_SUFFIX)
+    }
+    out={branch=name,from=ref,revision=revision_text(at),remote_checked=p.remote_checked,offline=p.offline}
+    if here {
+        out.path=w.root
+        if ref==branch_current(w) {return out,branch_new_here(p,t,name)}
+        _,error=switch_to(p,t,{parents={at},onto=name},nil)
+        return
+    }
+    files_ensure(p,t,at) or_return
+    out.path=folder_real(folder!=""?folder:cow_workspace_path(r.s,w.root,r.id,name,p.host))
+    paused:=vcs.workspace_pause(w)
+    defer resume_workspace(&paused,&error)
+    other:=new(Project,context.temp_allocator)
+    project_workspace_add(other,out.path,r.s,w.root,&t.why,p.host,branch=name,t=t,base=at) or_return
+    defer project_close(other)
+    out.cloned_bytes,out.copied_bytes=other.workspace.cloned_bytes,other.workspace.copied_bytes
+    return
 }

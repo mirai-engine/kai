@@ -104,7 +104,7 @@ sandbox_read :: proc(root:string) -> (op:store.Hash,ok:bool) {
 // makes them when the project opens. It is on branch, one of this machine or
 // of the team or a new one where the project stands (branch_open; it takes t);
 // "" for none. Refused with why; p is open only without an error.
-project_workspace_add :: proc(p:^Project,root:string,s:^store.Store,from:string,why:^string=nil,host:=Host{},allocator:=context.allocator,branch:="",t:^remote.Machine=nil) -> vcs.Error {
+project_workspace_add :: proc(p:^Project,root:string,s:^store.Store,from:string,why:^string=nil,host:=Host{},allocator:=context.allocator,branch:="",t:^remote.Machine=nil,base:=vcs.Revision{}) -> vcs.Error {
     if branch!="" {
         if e:=branch_openable(s,from,branch,t);e!=.None {return refuse(why,e,t.why)}
     }
@@ -114,7 +114,7 @@ project_workspace_add :: proc(p:^Project,root:string,s:^store.Store,from:string,
     }
     identity:=identity_load(s) or_return
     options:=host_open(p,root,host,allocator) or_return
-    if e:=vcs.workspace_add(&p.workspace,root,s,from,identity,options,allocator);e!=.None {
+    if e:=vcs.workspace_add(&p.workspace,root,s,from,identity,options,allocator,base);e!=.None {
         project_close(p)
         #partial switch e {
         case .Missing: return refuse(why,e,"that project is no Kai workspace: kai init makes it one")
@@ -213,5 +213,13 @@ cow_workspace_path :: proc(s:^store.Store,root:string,repo:vcs.Repo_Id,branch:st
     }
     id:=repo
     folder:=fmt.tprintf("workspaces/%s-%s/%s",slug(project_title(root,host)),hex(id[:4]),slug(branch))
-    return path_join(os.dir(s.root),folder)
+    parent:=os.dir(s.root)
+    source,se:=os.stat(root,context.temp_allocator)
+    dest,de:=os.stat(parent,context.temp_allocator)
+    if se!=nil || de!=nil || source.device!=dest.device || project_exists(parent) || workspace_over(parent)!="" {
+        // Cross-volume clones cannot share extents. Prefer a sibling of the
+        // source over a temporary directory or a store on another mount.
+        parent=path_join(os.dir(root),".kai-workspaces")
+    }
+    return path_join(parent,folder)
 }

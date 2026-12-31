@@ -90,7 +90,10 @@ private_sync :: proc(w:^vcs.Workspace,t:^remote.Machine,se:^remote.Session,repo:
     head:=tip
     for _ in 0..<4 {
         if head!={} && head!=base {
+            paused:=vcs.workspace_pause(w)
+            defer resume_workspace(&paused,&error)
             if fe:=remote.private_fetch(se,s,repo,head,base);fe!=.None {return updated,0,remote.machine_said(t,se,fe)}
+            vcs.workspace_resume(&paused) or_return
         }
         empty:=vcs.tree_empty(s) or_return
         ancestor,theirs:=empty,empty
@@ -131,13 +134,17 @@ private_sync :: proc(w:^vcs.Workspace,t:^remote.Machine,se:^remote.Session,repo:
         c:=vcs.Commit{id=vcs.random_id(vcs.Commit_Id),tree=merged,author=w.repo.identity.key,created=now,written=now}
         if head!={} {c.parents={head}}
         next:=vcs.commit_put(s,&c,&w.repo.identity) or_return
+        paused:=vcs.workspace_pause(w)
+        defer resume_workspace(&paused,&error)
         moved,me:=remote.private_publish(se,s,repo,head,next)
         if me!=.None {return updated,0,remote.machine_said(t,se,me)}
         if moved.held==next {
-            private_record(s,name,next,rules.source) or_return
             remote.machine_refs_sync(t,se,repo)
+            vcs.workspace_resume(&paused) or_return
+            private_record(s,name,next,rules.source) or_return
             return true,0,.None
         }
+        vcs.workspace_resume(&paused) or_return
         head=moved.held
     }
     t.why="private files changed during the push: pull and retry"

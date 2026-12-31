@@ -77,7 +77,9 @@ locks_repo :: proc(repo:vcs.Repo_Id,t:^remote.Machine,out:^[dynamic]Lock_View,al
 }
 
 // The locks of the workspace's repository that stand now, by path.
-locks :: proc(p:^Project,t:^remote.Machine,out:^[dynamic]Lock_View,allocator:=context.temp_allocator,cancel:^bool=nil) -> vcs.Error {
+locks :: proc(p:^Project,t:^remote.Machine,out:^[dynamic]Lock_View,allocator:=context.temp_allocator,cancel:^bool=nil) -> (error:vcs.Error) {
+    paused:=vcs.workspace_pause(&p.workspace)
+    defer resume_workspace(&paused,&error)
     return locks_repo(p.workspace.repo.id,t,out,allocator,cancel,p.workspace.root,p.host)
 }
 
@@ -149,6 +151,8 @@ lock_at :: proc(s:^store.Store,repo:vcs.Repo_Id,working:vcs.Revision,t:^remote.M
 // t.why, when another lock stands; Stale when main changed the file since
 // the working copy took it; force: an admin's, over another's lock.
 lock :: proc(p:^Project,t:^remote.Machine,path:string,force:=false,cancel:^bool=nil) -> (holder:string,error:vcs.Error) {
+    paused:=vcs.workspace_pause(&p.workspace)
+    defer resume_workspace(&paused,&error)
     r:=&p.workspace.repo
     return lock_at(r.s,r.id,vcs.repo_working(r),t,path,force,cancel,p.workspace.root,p.host)
 }
@@ -179,6 +183,8 @@ unlock_repo :: proc(repo:vcs.Repo_Id,t:^remote.Machine,paths:[]string,force:=fal
 // Releases the locks this device holds on paths (force: an admin's, whoever
 // holds them); no path: every lock this device holds in the repository.
 unlock :: proc(p:^Project,t:^remote.Machine,paths:[]string,force:=false,cancel:^bool=nil) -> (released:int,error:vcs.Error) {
+    paused:=vcs.workspace_pause(&p.workspace)
+    defer resume_workspace(&paused,&error)
     return unlock_repo(p.workspace.repo.id,t,paths,force,cancel,p.workspace.root,p.host)
 }
 

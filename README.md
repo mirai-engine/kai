@@ -19,7 +19,7 @@ one executable written in [Odin](https://odin-lang.org).
   decryption by a quantum computer, the server's key is pinned, and every commit is signed with
   Ed25519.
 
-Local commits, branches, merges and undo need no server.
+Local commits, branches and undo work offline. A linked repository checks its server before merging or landing into `main`.
 
 ## Build
 
@@ -43,15 +43,15 @@ cd my-project
 kai init                      # the folder becomes a workspace, on branch main
 kai commit -m "First version"
 kai status                    # what changed since; also diff and log
-kai branch new-door           # start a branch
+kai branch new-door --here    # start a branch in this folder
 kai commit -m "Add the door"
 kai switch main
-kai merge new-door
-kai undo                      # takes the merge back
+kai land new-door             # one commit on main
+kai revert @-                 # undo that commit in a new one
 ```
 
 `kai help` lists every command, and `kai <command> --help` its forms. `status`, `diff`, `log`,
-`commit`, `branch`, `push`, `pull` and others take `--json`.
+`commit`, `branch`, `land`, `merge`, `revert`, `push`, `pull` and others take `--json`.
 
 `kai branch` lists each local branch once. In a linked workspace it shows how
 each tip compares with the server and lists remote-only branches below. Use a
@@ -68,6 +68,45 @@ kai branch new-door --remote --remove
 Omit `--remote` to change the local branch. Only remote removal accepts
 `--force`, which can discard work outside main. Unprotect a branch before
 removing it from the server.
+
+## Isolated branches and linear landing
+
+`kai branch lighting` opens a managed folder at the current branch tip and
+leaves this folder on its branch. Use `--from main` or another revision to
+choose the starting point. `--in <folder>` chooses your own folder. Kai tries
+to clone matching files with copy-on-write and copies the rest. The reply
+includes `path`, `cloned_bytes` and `copied_bytes`. The existing `--cow`
+option still works. Use `--here` to take local edits onto a branch in place.
+
+Run `kai land lighting` in the clean target folder. Kai combines the committed
+changes into one commit with the latest target as its only parent. In a linked
+repository landing on `main` publishes that commit conditionally. A local-only
+repository needs no connection. To land exactly what you verified, pass the
+full `revision` from each folder's `kai status --json`.
+
+```sh
+kai land lighting --expect-target "$target" --expect-source "$source" --json
+```
+
+A stale revision or a conflict stops the landing before the target moves.
+A successful landing removes the temporary branch and its clean managed
+folder. Check `cleanup` for folders kept because they are busy, contain edits
+or unknown files, or were chosen with `--in`. Protected local branches stay
+and advance when clean. Only the exact shared source revision can be retired.
+If publication succeeds and local adoption is interrupted, check shared
+`main` and pull it before retrying.
+
+`status --json` and `branch --json` distinguish the current branch `revision`
+from the working copy and `shared_revision`. Check `remote_checked`, `offline`
+and `sync` before relying on the shared tip. Unknown `ahead` and `behind` are
+`null`. An implicit pull on an unpublished topic branch asks for an explicit
+target. A cached offline pull never claims to be up to date.
+
+A failed command returns a nonzero exit code. With `--json`, check `error`
+for `workspace_busy`, `dirty_workspace`, `merge_conflicts`, `target_changed`,
+`offline` or `other_store`. A lock timeout includes `workspace` and `ran`.
+Conflicts include `conflicts` and `conflict_paths`. A regular `merge` leaves
+conflicts in the working copy for `kai resolve`.
 
 ## Connect a device
 
@@ -155,7 +194,7 @@ admin grant alone does not authorize a transfer.
 ## Work across machines
 
 ```sh
-kai branch lighting --cow         # open a separate workspace for this branch
+kai branch lighting --here        # start work in the current folder
 kai push --wip                    # save work in progress without moving a shared branch
 kai pull --wip laptop             # on another device, resume the laptop copy
 kai log --backups                 # inspect unpushed commits backed up on the server

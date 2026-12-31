@@ -242,7 +242,7 @@ a_project_pushes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     _,me=commit(&q,&pc.machine,"offline",nil,nil)
     testing.expectf(t,me==.None,"a commit needs no server: %s",pc.machine.why)
     result,ue=pull(&q,&pc.machine,"",nil)
-    testing.expectf(t,ue==.None && result.offline && result.up_to_date,"a pull of what an earlier one brought needs no server: %v %v %s",ue,result,pc.machine.why)
+    testing.expectf(t,ue==.None && result.offline && !result.up_to_date,"a pull of what an earlier one brought needs no server: %v %v %s",ue,result,pc.machine.why)
     testing.expect_value(t,read_text(clone_root,"assets/mine.txt"),"the first machine's own\n")
     c,_:=vcs.commit_get(&pc.s,result.revision,context.temp_allocator)
     testing.expect(t,slice.contains(c.parents,third) || reaches(&pc.s,c.parents,third),"the working copy holds main as pulled")
@@ -2295,4 +2295,43 @@ clone_and_first_push_to_empty_repository :: proc(t:^testing.T) {
     _,_,pe=push(&other,&x.m,{public=true},nil)
     _,linked=remote.machine_link_of(&x.m,other.workspace.repo.id)
     testing.expect(t,pe==.Invalid_Argument && !linked,"another project cannot attach after the first push")
+}
+
+// The server has the bytes but hasn't moved the ref. An unrelated local
+// command must already be able to take the workspace, even for a long push.
+@(test)
+blocked_network_does_not_hold_workspace :: proc(t:^testing.T) {
+    context.allocator=runtime.heap_allocator()
+    folder:=base.test_folder(t,"kai-network-lock")
+    if folder=="" {return}
+    sv:hub.Server
+    pauses:hub.Pauses
+    if !server_open(t,&sv,folder,pauses=&pauses) {return}
+    defer hub.server_stop(&sv)
+    x:Solo
+    if !solo_open(t,&x,"kai-unlocked") {return}
+    defer solo_close(&x)
+    if !testing.expect_value(t,test_account(&x.m,test_server(&sv),"ana","Ana","macpro"),vcs.Error.None) {return}
+    if _,_,e:=push(&x.p,&x.m,{},nil);!testing.expect_value(t,e,vcs.Error.None) {return}
+    write(t,x.root,"new.txt","sent")
+    Sending :: struct {x:^Solo,error:vcs.Error}
+    sending:=Sending{x=&x}
+    hub.pause_arm(&pauses,.Ref_Write)
+    sender:=thread.create_and_start_with_poly_data(&sending,proc(s:^Sending) {
+        defer vcs.thread_end()
+        _,_,s.error=push(&s.x.p,&s.x.m,{closing="publish"},nil)
+    })
+    testing.expect(t,hub.pause_reached(&pauses,.Ref_Write))
+    reader:Project
+    opened:=project_open(&reader,x.root,&x.s)
+    testing.expect_value(t,opened,vcs.Error.None)
+    if opened==.None {
+        _,e:=snapshot(&reader.workspace)
+        testing.expect_value(t,e,vcs.Error.None)
+        project_close(&reader)
+    }
+    hub.pause_release(&pauses,.Ref_Write)
+    thread.join(sender)
+    thread.destroy(sender)
+    testing.expect_value(t,sending.error,vcs.Error.None)
 }

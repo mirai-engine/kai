@@ -24,6 +24,8 @@ wip_push :: proc(p:^Project,t:^remote.Machine,progress:^remote.Progress=nil,canc
     r:=&w.repo
     snapshot_said(w,t) or_return
     l:=project_of(p,t) or_return
+    paused:=vcs.workspace_pause(&p.workspace)
+    defer resume_workspace(&paused,&error)
     writer(t,l) or_return
     c:=vcs.commit_get(r.s,vcs.repo_working(r),context.temp_allocator) or_return
     if vcs.commit_empty(r,&c) or_return {
@@ -150,6 +152,8 @@ wip_pull :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]stri
         return {},.Invalid_Argument
     }
     l:=project_of(p,t) or_return
+    paused:=vcs.workspace_pause(&p.workspace)
+    defer resume_workspace(&paused,&error)
     se:remote.Session
     repo_connect(t,l,&se,cancel) or_return
     defer remote.session_close(&se)
@@ -191,6 +195,7 @@ wip_pull :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]stri
         for revision in list {files_bring(t,&se,w,l,revision,{pulled.revision,target},past[:]) or_return}
     }
     pulled.chunks,pulled.bytes=sync.atomic_load(&se.progress.chunks),sync.atomic_load(&se.progress.bytes)
+    vcs.workspace_resume(&paused) or_return
     before,was:=w.state.tree,pulled.revision
     revision,e:=vcs.commit_take(r,was,target,fmt.tprintf("take the uncommitted work of %s",name))
     if e==.None {e=vcs.workspace_update(w)}

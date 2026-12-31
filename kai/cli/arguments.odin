@@ -27,11 +27,12 @@ USAGE ::
     "kai commit --amend [-m text] | " +
     "kai commit --amend <commit> -m text | " +
     "kai commit --split <commit> <path...> [-m text] | " +
-    "kai branch [<name> [--cow | --in <folder> | --close | --remove | --protect | --unprotect]] | " +
+    "kai branch [<name> [--from <ref>] [--cow | --here | --in <folder> | --close | --remove | --protect | --unprotect]] | " +
     "kai branch <name> --remote --remove [--force] | " +
     "kai branch <name> --remote --protect|--unprotect | " +
     "kai switch <branch|commit> | " +
-    "kai merge <branch|commit> | " +
+    "kai merge <branch|commit> [--json] | " +
+    "kai land <branch> [--expect-target <revision>] [--expect-source <revision>] [-m text] [--json] | " +
     "kai restore <commit> [path...] | " +
     "kai revert <commit> | " +
     "kai drop <commit> | " +
@@ -49,7 +50,7 @@ USAGE ::
     "kai artifacts [list [commit]] [--platform P] [--label L] | " +
     "kai artifacts record <commit> <file> --platform P [--label L] [--keep N] [--keep-days N] | " +
     "kai artifacts drop <commit> --platform P [--label L] | " +
-    "kai status|diff|log|commit|branch|push|pull|watch|artifacts|clean ... --json | " +
+    "kai status|diff|log|commit|branch|merge|land|revert|push|pull|watch|artifacts|clean ... --json | " +
     "kai <command> ... [--project P] [--store S]"
 USAGE_SETUP ::
     "kai init [--reset] | " +
@@ -83,15 +84,16 @@ USAGE_ADMIN ::
     "kai serve [options] [--store S]"
 
 @(private)
-Flag :: enum u8 {Reset,Stat,Ops,Pushed,Amend,Ours,Theirs,Mark,All,Retry,Release,Force,Remove,Ignored,Including_Tip,Drop_Unused,Close,Protect,Unprotect,Read_Only,Once,Json,Cow,Public,Wip,Backups,Remote,Web,No_Browser,Open,Merged,Closed,Submit,Approve,Request_Changes,Comment}
+Flag :: enum u8 {Reset,Stat,Ops,Pushed,Amend,Ours,Theirs,Mark,All,Retry,Release,Force,Remove,Ignored,Including_Tip,Drop_Unused,Close,Protect,Unprotect,Read_Only,Once,Json,Cow,Here,Public,Wip,Backups,Remote,Web,No_Browser,Open,Merged,Closed,Submit,Approve,Request_Changes,Comment}
 
 @(private)
-FLAGS :: [Flag]string{.Reset="--reset",.Stat="--stat",.Ops="--ops",.Pushed="--pushed",.Amend="--amend",.Ours="--ours",.Theirs="--theirs",.Mark="--mark",.All="--all",.Retry="--retry",.Release="--release",.Force="--force",.Remove="--remove",.Ignored="--ignored",.Including_Tip="--including-tip",.Drop_Unused="--drop-unused",.Close="--close",.Protect="--protect",.Unprotect="--unprotect",.Read_Only="--read-only",.Once="--once",.Json="--json",.Cow="--cow",.Public="--public",.Wip="--wip",.Backups="--backups",.Remote="--remote",.Web="--web",.No_Browser="--no-browser",.Open="--open",.Merged="--merged",.Closed="--closed",.Submit="--submit",.Approve="--approve",.Request_Changes="--request-changes",.Comment="--comment"}
+FLAGS :: [Flag]string{.Reset="--reset",.Stat="--stat",.Ops="--ops",.Pushed="--pushed",.Amend="--amend",.Ours="--ours",.Theirs="--theirs",.Mark="--mark",.All="--all",.Retry="--retry",.Release="--release",.Force="--force",.Remove="--remove",.Ignored="--ignored",.Including_Tip="--including-tip",.Drop_Unused="--drop-unused",.Close="--close",.Protect="--protect",.Unprotect="--unprotect",.Read_Only="--read-only",.Once="--once",.Json="--json",.Cow="--cow",.Here="--here",.Public="--public",.Wip="--wip",.Backups="--backups",.Remote="--remote",.Web="--web",.No_Browser="--no-browser",.Open="--open",.Merged="--merged",.Closed="--closed",.Submit="--submit",.Approve="--approve",.Request_Changes="--request-changes",.Comment="--comment"}
 
 // What the commands take, besides --store and their positionals.
 @(private)
 Args :: struct {
     host:client.Host, // of the program these commands run in (Setup)
+    root,store,account,endpoint,from,expect_target,expect_source:string,
     folder,message,commit,team,role,least,handle,device,server,operator,name,scope,label,to,within,confirm,token,platform:string,
     limit,days,uses,since,keep,keep_days:int,
     uses_given:bool,
@@ -110,9 +112,9 @@ OPTIONS :: [?][2]string{
     {"proposal","--project --json --open --merged --closed --all -m --body --target --submit --solution --file --line --approve --request-changes --comment"},
     {"private","--project --json"},
     {"init","--project --reset"},{"status","--project --ignored --json"},{"diff","--project --stat --json"},{"log","--project -n --ops --pushed --backups --json"},
-    {"commit","--project -m --amend --split --json"},{"switch","--project"},{"merge","--project"},{"revert","--project"},{"drop","--project"},{"restore","--project"},
+    {"commit","--project -m --amend --split --json"},{"switch","--project"},{"merge","--project --json"},{"land","--project --expect-target --expect-source -m --json"},{"revert","--project --json"},{"drop","--project"},{"restore","--project"},
     {"undo","--project --to"},{"redo","--project"},{"resolve","--project --ours --theirs --pick --mark --all"},
-    {"branch","--project --cow --in --close --remote --remove --force --protect --unprotect --json"},{"only","--project --all --drop-unused"},
+    {"branch","--project --from --here --cow --in --close --remote --remove --force --protect --unprotect --json"},{"only","--project --all --drop-unused"},
     {"clean","--project --cache-max --remote --json"},{"push","--project -m --team --wip --public --retry --json"},{"clone","--only --token"},{"pull","--project --wip --json"},{"lock","--project --release --force"},
     {"signup","--server --operator --handle --name --device"},
     {"login","--server --no-browser --web --json --device"},{"approve",""},{"join","--server --handle --name --device"},{"whoami",""},{"repos","--json"},
@@ -262,6 +264,9 @@ args_read :: proc(verb:string,args:[]string,a:^Args) -> int {
         case "--confirm": a.confirm=value
         case "--to": a.to=value
         case "--in": a.within=value
+        case "--from": a.from=value
+        case "--expect-target": a.expect_target=value
+        case "--expect-source": a.expect_source=value
         case "--pick": append(&a.picks,value)
         case "--only":
             for path in strings.split(value,",",context.temp_allocator) {
@@ -376,7 +381,8 @@ args_refuse :: proc(verb:string,a:^Args) -> int {
         ways:=sides+int(.Mark in f)+int(len(a.picks)>0)
         if .All in f {fits=n==0 && sides==1 && ways==1} else {fits=n<=1 && ways<=1 && (n==1 || ways==0)}
     case "branch":
-        fits=n<=1 && card(f&{.Cow,.Remove,.Close,.Protect,.Unprotect})+int(a.within!="")<=n
+        fits=n<=1 && card(f&{.Cow,.Here,.Remove,.Close,.Protect,.Unprotect})+int(a.within!="")<=n
+        if a.from!="" {fits&&=n==1 && f&{.Remove,.Close,.Protect,.Unprotect}=={}}
         fits&&=!strings.contains_rune(sub,'@')
         if .Remote in f {fits&&=card(f&{.Remove,.Protect,.Unprotect})==1}
         if .Force in f {fits&&=.Remove in f && .Remote in f}
@@ -385,7 +391,7 @@ args_refuse :: proc(verb:string,a:^Args) -> int {
     case "clone": fits=n>=1 && n<=3 && (n<3 || !strings.contains(sub,"/"))
     case "pull": fits=n<=1
     case "lock": fits=.Release in f || n>0 || .Force not_in f
-    case "switch","merge","revert","drop": fits=n==1
+    case "switch","merge","land","revert","drop": fits=n==1
     case "team":
         action:=n>2?a.positionals[2]:""
         switch sub {

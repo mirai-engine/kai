@@ -521,7 +521,7 @@ a_report_reads_as_json :: proc(t:^testing.T) {
     testing.expect_value(t,je,vcs.Error.None)
     read:Status_Report
     testing.expectf(t,json.unmarshal_string(text,&read,allocator=context.temp_allocator)==nil,"%s",text)
-    testing.expectf(t,read.branch=="main" && read.sync=="ahead" && read.shared=="main" && read.can_push && read.working.author=="Ana@laptop" && len(read.files)==1 && read.files[0].path=="a.txt" && read.files[0].change=="modified","%s",text)
+    testing.expectf(t,read.branch=="main" && read.sync=="synced" && read.revision==read.shared_revision && read.shared=="main" && read.can_push && read.working.author=="Ana@laptop" && len(read.files)==1 && read.files[0].path=="a.txt" && read.files[0].change=="modified","%s",text)
     rows:=make([dynamic]Changed,context.temp_allocator)
     working:=vcs.repo_working(&x.p.workspace.repo)
     changes(&x.p.workspace,working,&rows)

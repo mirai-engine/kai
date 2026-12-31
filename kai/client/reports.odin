@@ -51,6 +51,9 @@ Row_Report :: struct {
 }
 
 Status_Report :: struct {
+    store,account,revision,shared_revision:string,
+    remote_checked,offline:bool,
+    ahead,behind:Maybe(int),
     private_files:Maybe(int) `json:"private_files,omitempty"`,
     repo_id,server,owner,team,team_id:string,
     personal,can_push:bool,
@@ -59,7 +62,7 @@ Status_Report :: struct {
     working:Commit_Report,
     files:[]File_Report,
     conflicts:u32,        // files
-    sync:string,          // unlinked, unpushed, synced, ahead, behind or diverged, against shared
+    sync:string,          // offline/unverified unless compared with confirmed shared history
     shared:string,        // the team's branch that says it, "" in no team
     left_out:[]Left_Out_Report, // what Kai cannot version
 }
@@ -87,6 +90,11 @@ Move_Report :: struct {
 }
 
 Branch_Report :: struct {
+    branch,sync:string,
+    conflicts:u32,
+    store,account,revision,shared_revision:string,
+    remote_checked,offline:bool,
+    ahead,behind:Maybe(int),
     repo_id,server,owner,team,team_id:string,
     personal,can_push:bool,
     other_devices:[]Device_Work_Report,
@@ -219,10 +227,18 @@ file_detail_report :: proc(x:Changed,d:^File_Detail,rows:bool,allocator:=context
     return
 }
 
-// What the working copy holds and where it is against its team, as the server said last.
-status_report :: proc(p:^Project,t:^remote.Machine,allocator:=context.temp_allocator) -> (report:Status_Report,error:vcs.Error) {
-    WORDS :: [Workspace_Sync]string{.Unlinked="unlinked",.Unpushed="unpushed",.Synced="synced",.Ahead="ahead",.Behind="behind",.Diverged="diverged"}
-    words:=WORDS
+// A caller may have refreshed before opening the workspace (CLI). Other
+// callers get one fresh check per query, never a previous query's success.
+@(private)
+report_refresh :: proc(p:^Project,t:^remote.Machine,checked:bool) -> vcs.Error {
+    if t==nil || checked {return .None}
+    refresh(p,t)
+    return p.workspace.invalid
+}
+
+// What the working copy holds and where the current branch stands.
+status_report :: proc(p:^Project,t:^remote.Machine,allocator:=context.temp_allocator,checked:=false) -> (report:Status_Report,error:vcs.Error) {
+    report_refresh(p,t,checked) or_return
     w:=&p.workspace
     st:=vcs.workspace_status(w,context.temp_allocator) or_return
     if os.exists(path_join(w.root,vcs.PRIVATE_FILE)) {
@@ -230,7 +246,6 @@ status_report :: proc(p:^Project,t:^remote.Machine,allocator:=context.temp_alloc
         if !valid {return {},rules.error}
         report.private_files=len(vcs.workspace_private_files(w,&rules) or_return)
     }
-    report.branch=clone(branch_current(w),allocator) or_return
     report.working=commit_report(p,t,st.revision,allocator) or_return
     report.working.conflicts,report.conflicts=st.conflicts,st.conflicts
     rows:=make([dynamic]Changed,context.temp_allocator)
@@ -238,9 +253,8 @@ status_report :: proc(p:^Project,t:^remote.Machine,allocator:=context.temp_alloc
     files:=make([dynamic]File_Report,0,len(rows),allocator)
     for x in rows {append(&files,file_report(x))}
     report.files=files[:]
-    state:=project_sync_state(w.repo.s,t,w.root,allocator)
-    report.sync,report.shared=words[state.sync],state.branch
-    identity_report(p,t,&report,state.can_push,allocator) or_return
+    identity_report(p,t,&report,allocator) or_return
+    if report.sync!="unlinked" {report.shared=report.branch}
     report.left_out=left_out_report(w.skipped[:],allocator) or_return
     return
 }
@@ -268,7 +282,8 @@ log_report :: proc(p:^Project,t:^remote.Machine,limit:int,path:="",allocator:=co
 }
 
 // This machine's branches and what the team shares of the repository.
-branch_report :: proc(p:^Project,t:^remote.Machine,allocator:=context.temp_allocator) -> (report:Branch_Report,error:vcs.Error) {
+branch_report :: proc(p:^Project,t:^remote.Machine,allocator:=context.temp_allocator,checked:=false) -> (report:Branch_Report,error:vcs.Error) {
+    report_refresh(p,t,checked) or_return
     w:=&p.workspace
     own:=make([dynamic]Branch_View,context.temp_allocator)
     branches(w,&own,allocator) or_return
@@ -283,7 +298,9 @@ branch_report :: proc(p:^Project,t:^remote.Machine,allocator:=context.temp_alloc
         append(&given,Shared_Branch_Report{b.name,text,revision_text(b.target,allocator),b.by!={},b.here,b.protected})
     }
     report.shared=given[:]
-    identity_report(p,t,&report,project_sync_state(w.repo.s,t,w.root).can_push,allocator) or_return
+    c:=vcs.commit_get(w.repo.s,vcs.repo_working(&w.repo),context.temp_allocator) or_return
+    report.conflicts=(vcs.tree_totals(w.repo.s,c.tree) or_return).conflicts
+    identity_report(p,t,&report,allocator) or_return
     return
 }
 
@@ -354,12 +371,34 @@ Device_Work_Report :: struct {
 }
 
 @(private)
-identity_report :: proc(p:^Project,t:^remote.Machine,out:^$T,can_push:bool,a:runtime.Allocator) -> vcs.Error {
+identity_report :: proc(p:^Project,t:^remote.Machine,out:^$T,a:runtime.Allocator) -> vcs.Error {
     id:=p.workspace.repo.id
-    out.can_push=can_push
+    r:=&p.workspace.repo
+    out.store=clone(r.s.root,a) or_return
+    out.branch=clone(branch_current(&p.workspace),a) or_return
+    local:vcs.Revision
+    if b:=vcs.view_branch(&r.view,out.branch);b!=nil {local=vcs.branch_stands(r,b) or_return}
+    out.revision=revision_text(local,a)
+    out.sync="unlinked"
     if t!=nil {
+        out.account=clone(t.handle,a) or_return
         if l,ok:=remote.machine_link_of(t,id);ok {
             id=l.repo
+            if role,_:=remote.machine_role(t,id);role>=.Writer {out.can_push=out.branch!=""}
+            out.remote_checked,out.offline=p.remote_checked,p.offline
+            out.sync=p.offline?"offline":"unverified"
+            other,shared:=remote.machine_branch(t,id,out.branch)
+            out.shared_revision=revision_text(other,a)
+            if p.remote_checked && out.branch!="" {
+                if !shared {
+                    out.sync="unpushed"
+                } else if local!={} && vcs.graph_extend(&r.graph,r.s,{local,other})==.None {
+                    ahead:=exclusive_count(&r.graph,local,other) or_return
+                    behind:=exclusive_count(&r.graph,other,local) or_return
+                    out.ahead,out.behind=ahead,behind
+                    out.sync=ahead>0?(behind>0?"diverged":"ahead"):(behind>0?"behind":"synced")
+                }
+            }
             out.server=clone(remote.server_host(l.server),a) or_return
             if x,e:=remote.machine_repo(t,id);e==.None {
                 out.owner=clone(owner_handle(t,&x),a) or_return
@@ -383,4 +422,15 @@ identity_report :: proc(p:^Project,t:^remote.Machine,out:^$T,can_push:bool,a:run
         if x.target!={} {d.commit,_=move_commit(t.store,x.target,a)}
     }
     return .None
+}
+
+// Count the reachable set difference, including both sides of merge commits.
+@(private)
+exclusive_count :: proc(g:^vcs.Graph_Index,tip,exclude:vcs.Revision) -> (count:int,error:vcs.Error) {
+    if tip==exclude {return}
+    seen:=make([]bool,len(g.revisions),context.temp_allocator)
+    vcs.graph_mark(g,{exclude},seen) or_return
+    found:=make([dynamic]vcs.Revision,context.temp_allocator)
+    vcs.graph_mark(g,{tip},seen,&found) or_return
+    return len(found),.None
 }

@@ -25,6 +25,12 @@ merge :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]string,
     w:=&p.workspace
     r:=&w.repo
     snapshot_said(w,t) or_return
+    if branch_current(w)==BRANCH_DEFAULT {
+        c:=vcs.commit_get(r.s,vcs.repo_working(r),context.temp_allocator) or_return
+        local:=len(c.parents)>0?c.parents[0]:vcs.Revision{}
+        base:=main_base(p,t,local,true) or_return
+        if base!=local && name!=BRANCH_DEFAULT+REMOTE_SUFFIX {main_advance(p,t,local,base) or_return}
+    }
     target:vcs.Revision
     taken.from=strings.clone(strings.trim_suffix(name,REMOTE_SUFFIX),context.temp_allocator)
     if b:=vcs.view_branch(&r.view,name);b!=nil {

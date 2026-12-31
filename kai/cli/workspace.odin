@@ -19,17 +19,16 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
     positionals:=a.positionals[:]
     explicit_remote:=len(positionals)>0 && strings.has_suffix(positionals[0],client.REMOTE_SUFFIX) &&
                      (verb=="diff" || verb=="restore" || verb=="switch" || verb=="merge" || verb=="revert")
-    if verb=="status" || verb=="log" || verb=="branch" && len(positionals)==0 || explicit_remote {
+    if explicit_remote {
         client.refresh(p,t)
         t.why=""
     }
-    // Another device may have created the team since this one signed in.
-    if verb=="push" && a.team!="" {
-        if e:=refresh_account(t);e!=.None {return fail_why(a,verb,t,e)}
+    if verb=="access" || verb=="members" || .Remote in a.flags {
+        vcs.workspace_unlock(&p.workspace)
     }
     if .Wip in a.flags {return cmd_wip(verb,p,t,a)}
     switch verb {
-    case "push","pull","lock","switch","merge","revert","restore","only": return cmd_server(verb,p,t,a)
+    case "push","pull","lock","switch","merge","land","revert","restore","only": return cmd_server(verb,p,t,a)
     case "diff": return cmd_diff(p,t,a)
     case "resolve": return cmd_resolve(p,a)
     case "log": return cmd_log(p,t,a)
@@ -62,7 +61,8 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
         for path in report.files {fmt.printfln("  %s",path)}
     case "status":
         if .Json in a.flags && .Ignored not_in a.flags {
-            report,e:=client.status_report(p,t)
+            report,e:=client.status_report(p,t,checked=true)
+            vcs.workspace_unlock(w)
             if e!=.None {return fail_error(a,verb,e,w)}
             return print_report(report)
         }
@@ -70,10 +70,8 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
         st:vcs.Status
         e:vcs.Error
         if .Ignored in a.flags {e=vcs.workspace_ignored(w,&ignored)} else {st,e=vcs.workspace_status(w,context.temp_allocator)}
-        if e!=.None {
-            say(a,os.stderr,"kai status: %s",vcs.workspace_why(w,e))
-            return 1
-        }
+        if e!=.None {return fail_error(a,verb,e,w)}
+        vcs.workspace_unlock(w)
         if .Ignored in a.flags {
             if .Json in a.flags {
                 report,_:=client.left_out_report(ignored[:])
@@ -100,6 +98,10 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
             fmt.printfln("  %d private %s (.kaiprivate)",len(files),len(files)==1?"file":"files")
         }
         if st.conflicts>0 {say(a,os.stdout,"%s: kai resolve lists and settles what is in conflict",conflicts_text(int(st.conflicts)))}
+        if _,linked:=remote.machine_link_of(t,w.repo.id);linked && !p.remote_checked {
+            fmt.println(p.offline?"Offline. Showing cached server information.":"Shared branch not verified.")
+            return 0
+        }
         state:=client.project_sync_state(w.repo.s,t,w.root)
         devices_print(p,t,a,false)
         if on=="" && state.sync!=.Unlinked {break}
@@ -185,20 +187,17 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
                 if e!=.None {return fail_why(a,verb,t,e,w)}
                 return print_said(a,said)
             }
-            if .Cow in a.flags {a.within=client.cow_workspace_path(w.repo.s,w.root,w.repo.id,name,a.host)}
-            if a.within!="" {
-                folder:=client.path_absolute(a.within)
-                other:=new(client.Project,context.temp_allocator)
-                if e:=client.project_workspace_add(other,folder,w.repo.s,w.root,&t.why,a.host,branch=name,t=t);e!=.None {return fail_why(a,verb,t,e)}
-                defer client.project_close(other)
-                return print_said(a,fmt.tprintf("%s is open in %s, its files cloned where the file system clones: kai branch %s --close ends that folder.",name,folder,name))
-            }
-            if e:=client.branch_new(p,t,name);e!=.None {return fail_why(a,verb,t,e,w)}
-            return print_said(a,fmt.tprintf("On branch %s: a commit here moves it.",name))
+            opened,e:=client.branch_start(p,t,name,a.from,a.within,.Here in a.flags)
+            if e!=.None {return fail_why(a,verb,t,e,w)}
+            if .Json in a.flags {return print_report(opened)}
+            if opened.offline {fmt.printfln("Offline. Using cached revision %s.",opened.revision)}
+            fmt.printfln("%s is open in %s (cloned %d bytes, copied %d bytes).",name,opened.path,opened.cloned_bytes,opened.copied_bytes)
+            return 0
         }
         if _,e:=client.snapshot(w);e!=.None {return fail_error(a,verb,e,w)}
+        vcs.workspace_unlock(w)
         if .Json in a.flags {
-            report,e:=client.branch_report(p,t)
+            report,e:=client.branch_report(p,t,checked=true)
             if e!=.None {return fail_error(a,verb,e,w)}
             return print_report(report)
         }
@@ -220,7 +219,7 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
             }
             if linked {
                 if other,ok:=shared[b.name];ok {
-                    fmt.printf(" (%s)",client.branch_relation(&w.repo,b.at,other.target))
+                    fmt.printf(" (%s)",p.remote_checked?client.branch_relation(&w.repo,b.at,other.target):p.offline?"offline, cached":"unverified")
                     if other.protected {fmt.print(" (remote protected)")}
                     delete_key(&shared,b.name)
                 } else {fmt.print(" (local only)")}
@@ -265,6 +264,7 @@ changed_print :: proc(rows:[]client.Changed,indent:string) {
 cmd_log :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> int {
     w:=&p.workspace
     if _,e:=client.snapshot(w);e!=.None {return fail_error(a,"log",e,w)}
+    vcs.workspace_unlock(w)
     region,_:=timezone.region_load("local",context.temp_allocator)
     if .Backups in a.flags {return cmd_backups(p,t,a)}
     if .Json not_in a.flags {devices_print(p,t,a,true)}
@@ -399,11 +399,14 @@ cmd_server :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> i
         pulled,e:=client.pull(p,t,len(positionals)==1?positionals[0]:"",nil,&x.progress)
         transfer_stop(&x)
         if e!=.None {return fail_why(a,verb,t,e,w)}
+        if pulled.conflicts>0 && len(w.state.conflicts)>0 {
+            return conflict_error(a,verb,w,"resolve the conflicts before continuing",client.workspace_conflicts(w),true)
+        }
         if .Json in a.flags {
             for path in w.left {fmt.eprintfln("%s was permanently removed by admin: it is left off the disk.",path)}
             return print_report(client.pull_report(p,pulled))
         }
-        if pulled.offline {fmt.printfln("The server does not answer: this is %s as the last pull brought it.",pulled.name)}
+        if pulled.offline {fmt.printfln("Offline. Using the cached revision of %s.",pulled.name);if pulled.conflicts==0 {return 0}}
         c,_:=vcs.commit_get(w.repo.s,pulled.revision,context.temp_allocator)
         switch {
         case pulled.conflicts>0 && t.why!="": say(a,os.stdout,"%s",t.why)
@@ -423,19 +426,41 @@ cmd_server :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> i
         c,_:=vcs.commit_get(w.repo.s,done.revision,context.temp_allocator)
         totals,_:=vcs.tree_totals(w.repo.s,c.tree)
         if totals.conflicts>0 {say(a,os.stdout,"%s: kai resolve lists and settles what is in conflict.",conflicts_text(int(totals.conflicts)))}
+    case "land":
+        result,e:=client.land(p,t,positionals[0],{expect_target=a.expect_target,expect_source=a.expect_source,message=a.message})
+        if e==.Merge_Conflicts {
+            return conflict_error(a,verb,w,t.why,result.conflict_paths,false)
+        }
+        if e!=.None {
+            if result.published {
+                if .Json in a.flags {
+                    print_report(struct {error,message:string,published,ran:bool,workspace:string}{
+                        e==.Locked?"workspace_busy":"local_update_failed","Published on main. Pull main to reconcile the changed local workspace.",true,true,w.root,
+                    })
+                    return 1
+                }
+                return fail_said(a,verb,e,"Published on main. Pull main to reconcile the changed local workspace.",w)
+            }
+            return fail_why(a,verb,t,e,w)
+        }
+        if .Json in a.flags {return print_report(result)}
+        fmt.printfln("Landed %s on %s as %s.",result.source,result.target,result.commit)
+        if result.cleanup!="" {fmt.printfln("%s: %s",result.path,result.cleanup)}
+        if result.shared_cleanup!="" {fmt.printfln("Shared %s: %s",result.source,result.shared_cleanup)}
+        if result.removed {fmt.printfln("Removed branch %s.",result.source)}
     case "merge":
         name_fresh(p,t,positionals[0])
         transfer_start(&x,"bringing files")
         taken,e:=client.merge(p,t,positionals[0],nil,&x.progress)
         transfer_stop(&x)
         if e!=.None {return fail_why(a,verb,t,e,w)}
-        say(a,os.stdout,"%s",client.taken_text(p,taken))
+        return taken_reply(a,verb,p,taken)
     case "revert":
         transfer_start(&x,"bringing files")
         taken,e:=client.revert(p,t,positionals[0],nil,&x.progress)
         transfer_stop(&x)
         if e!=.None {return fail_why(a,verb,t,e,w)}
-        say(a,os.stdout,"%s",client.taken_text(p,taken))
+        return taken_reply(a,verb,p,taken)
     case "restore":
         from,ok:=commit_find(p,t,a,verb,positionals[0])
         if !ok {return 1}
@@ -499,6 +524,7 @@ cmd_server :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> i
 cmd_diff :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> int {
     w:=&p.workspace
     if _,e:=client.snapshot(w);e!=.None {return fail_error(a,"diff",e,w)}
+    vcs.workspace_unlock(w)
     target:=vcs.repo_working(&w.repo)
     paths:=a.positionals[:]
     if len(paths)>0 {
@@ -608,6 +634,7 @@ committed :: proc(p:^client.Project,t:^remote.Machine,a:^Args,revision:vcs.Revis
 @(private)
 backup :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> (reports:[]client.Sent_Report,waits:string) {
     w:=&p.workspace
+    vcs.workspace_unlock(w)
     out:=said_to(a)
     list:=make([dynamic]client.Sent_Report,context.temp_allocator)
     sent:vcs.Revision
@@ -798,4 +825,33 @@ devices_print :: proc(p:^client.Project,t:^remote.Machine,a:^Args,log:bool) {
         }
         if x.wip!={} {say(a,os.stdout,"%s has uncommitted work: kai pull --wip %s takes it.",x.device,x.device)}
     }
+}
+
+@(private)
+conflict_error :: proc(a:^Args,verb:string,w:^vcs.Workspace,message:string,paths:[]string,applied:bool) -> int {
+    if .Json in a.flags {
+        print_report(struct {error,message,workspace:string,ran,applied:bool,conflicts:int,conflict_paths:[]string}{
+            "merge_conflicts",message,w.root,true,applied,len(paths),paths,
+        })
+    } else {
+        say(a,os.stderr,"kai %s: %s",verb,message)
+        for path in paths {fmt.eprintfln("  %s",path)}
+    }
+    return 1
+}
+
+@(private)
+taken_reply :: proc(a:^Args,verb:string,p:^client.Project,taken:client.Taken) -> int {
+    w:=&p.workspace
+    said:=client.taken_text(p,taken)
+    if taken.conflicts>0 {
+        return conflict_error(a,verb,w,said,client.workspace_conflicts(w),true)
+    }
+    if .Json not_in a.flags {say(a,os.stdout,"%s",said);return 0}
+    revision:=taken.commit
+    if taken.already {revision,_=client.revision_find(w,"@-")}
+    c,_:=vcs.commit_get(w.repo.s,revision,context.temp_allocator)
+    return print_report(struct {source,target,commit,revision:string,already,forward:bool,conflicts:int,conflict_paths:[]string}{
+        taken.from,taken.onto,client.commit_text(c.id),client.hex(revision[:]),taken.already,taken.forward,0,{},
+    })
 }

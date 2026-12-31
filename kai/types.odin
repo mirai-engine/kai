@@ -90,6 +90,9 @@ Error :: enum u8 {
     Blocked,          // what no commit holds stands where a checkout puts a file
     Depended,         // an undo of what another workspace stands on
     Busy,             // another workspace of the repository wrote at the same moment
+    Dirty_Workspace,
+    Merge_Conflicts,
+    Target_Changed,
     Code_Apart,       // both sides of a merge changed the code a Nexus change attaches, which Kai does not merge
 }
 
@@ -105,7 +108,7 @@ error_text :: proc(error:Error) -> string {
     case .No_Space: return "the volume is full: free space there"
     case .Locked: return "another process holds this workspace: close it first"
     case .Stale: return "the workspace's commit is gone from the repository: switch to another commit"
-    case .Other_Store: return "the repository of this folder's workspace is not in this store: open it with the store it was made in, or delete the file "+STATE_FOLDER+"/workspace in it to start a new history here"
+    case .Other_Store: return "the repository of this folder's workspace is not in this store: open it with the store it was made in, or clone into another folder"
     case .Unsupported: return "it cannot be done here: the file system does not do it"
     case .Unauthorized: return "a signature or the role of its signer does not hold: ask an admin of the team for the role"
     case .Expired: return "the invite is used or past its time: ask for a new one"
@@ -116,6 +119,9 @@ error_text :: proc(error:Error) -> string {
     case .Blocked: return "the commit puts a file where a folder holds what this project does not version: move that folder out of the way, then run it again"
     case .Depended: return "another workspace of the repository stands on what that operation made, or rewrote it: run kai undo there first, or switch it to another commit"
     case .Busy: return "another workspace of the repository changed at the same moment what this works on: run it again"
+    case .Dirty_Workspace: return "commit or restore the changes in the target workspace first"
+    case .Merge_Conflicts: return "the changes conflict"
+    case .Target_Changed: return "the verified revision changed. Check the branch again"
     case .Code_Apart: return "both sides changed the Nexus code of these changes, which Kai does not merge: commit yours and merge them with Nexus, or take yours back with kai undo and run it again"
     case .Merged: return "that operation only merged what two workspaces of the repository wrote apart and made no edit of its own: undo the operation under it that made the edit, from the workspace that made it"
     }

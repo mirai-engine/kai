@@ -712,6 +712,9 @@ heads_enforce :: proc(tx:^Tx) -> Error {
 // working copy.
 Take :: struct {
     what:string,      // what the operation says it did; "" for no take
+    verify:bool,
+    expected,source_tip:Revision,
+    target,source:string,
     without:Revision, // the commit whose changes its files lose; zero for a merge
 }
 
@@ -746,6 +749,15 @@ commit_new :: proc(r:^Repo,parents:[]Revision,description:="",closing:Maybe(stri
     repo_enter(r) or_return
     defer repo_leave(r)
     left:=repo_working(r)
+    if take.verify {
+        c:=commit_get(r.s,left,context.temp_allocator) or_return
+        if view_branch_of(&r.view,r.workspace)!=take.target || (len(c.parents)>0?c.parents[0]:Revision{})!=take.expected {return {},.Target_Changed}
+        if !(commit_empty(r,&c) or_return) {return {},.Dirty_Workspace}
+        if take.source!="" {
+            b:=view_branch(&r.view,take.source)
+            if b==nil || (branch_stands(r,b) or_return)!=take.source_tip {return {},.Target_Changed}
+        }
+    }
     for &p in parents {
         if p==before {p=left}
     }
@@ -798,6 +810,13 @@ commit_new :: proc(r:^Repo,parents:[]Revision,description:="",closing:Maybe(stri
         line:=text
         if cut:=strings.index_byte(line,'\n');cut>=0 {line=line[:cut]}
         what=strings.concatenate({"commit: ",line},context.temp_allocator)
+    }
+    if take.source!="" && view_branch_workspace(&tx.view,take.source)=={} {
+        if b:=view_branch(&tx.view,take.source);b.protected || b.name==BRANCH_DEFAULT {
+            view_branch_put(&tx.view,take.source,parents[0]) or_return
+        } else {
+            view_branch_drop(&tx.view,take.source)
+        }
     }
     gone:=branches_taken(&tx) or_return
     tx_commit(&tx,.New,what) or_return
@@ -1760,4 +1779,18 @@ op_pruned :: proc(s:^store.Store,from,op:store.Hash) -> (pruned:bool,error:Error
         }
     }
     return false,.None
+}
+
+// Conditional advance of a branch with no working copy. A nil next drops it
+// only if it is still temporary and has not been reopened.
+branch_advance :: proc(r:^Repo,name:string,old,next:Revision) -> Error {
+    repo_enter(r) or_return
+    defer repo_leave(r)
+    b:=view_branch(&r.view,name)
+    if b==nil || view_branch_workspace(&r.view,name)!={} || (branch_stands(r,b) or_return)!=old {return .Target_Changed}
+    if next=={} {return branch_remove(r,name) if !b.protected && name!=BRANCH_DEFAULT else .Target_Changed}
+    tx:=tx_begin(r) or_return
+    view_branch_put(&tx.view,name,next) or_return
+    if _,e:=append(&tx.view.heads,next);e!=nil {return .Out_Of_Memory}
+    return tx_commit(&tx,.Branch,strings.concatenate({"advance ",name},context.temp_allocator))
 }

@@ -283,6 +283,8 @@ Workspace :: struct {
     repo:Repo,
     root:string,
     lock:Lock,
+    invalid:Error, // a writer changed the workspace while this handle was unlocked
+    cloned_bytes,copied_bytes:u64, // successful sibling checkout writes
     state:Workspace_State,
     index:Stat_Index,
     touched:[dynamic]string,  // paths reported changed since the last snapshot
@@ -329,7 +331,53 @@ workspace_init :: proc(w:^Workspace,root:string,options:Workspace_Options,alloca
     w.skipped=make([dynamic]Ignored,allocator)
     folder:=path_join(w.root,STATE_FOLDER)
     if os.make_directory_all(folder)!=nil {return .Io}
-    w.lock=lock_take(path_join(w.root,STATE_FOLDER+"/lock")) or_return
+    if e:=workspace_lock(w);e!=.None {workspace_close(w);return e}
+    return .None
+}
+
+WORKSPACE_WAIT :: 2*time.Second
+
+@(private)
+workspace_lock :: proc(w:^Workspace) -> Error {
+    path:=path_join(w.root,STATE_FOLDER+"/lock")
+    start:=time.tick_now()
+    for {
+        e:Error
+        w.lock,e=lock_take(path)
+        if e!=.Locked || time.tick_since(start)>=WORKSPACE_WAIT {return e}
+        time.sleep(2*time.Millisecond)
+    }
+}
+
+// Network requests only read immutable revisions. Release the workspace while
+// they run. A stale handle must never write its old state over another writer.
+Workspace_Pause :: struct {
+    w:^Workspace,
+    state:[]u8,
+    op:store.Hash,
+}
+
+workspace_pause :: proc(w:^Workspace) -> Workspace_Pause {
+    if w.lock.file==nil {return {}}
+    if w.invalid!=.None {lock_release(&w.lock);return {}}
+    state,_:=os.read_entire_file(path_join(w.root,STATE_FOLDER+"/workspace"),context.temp_allocator)
+    op,_:=store.ref_get(w.repo.s,w.repo.namespace,w.repo.ref)
+    lock_release(&w.lock)
+    return {w,state,op}
+}
+
+workspace_resume :: proc(paused:^Workspace_Pause) -> Error {
+    w:=paused.w
+    if w==nil {return .None}
+    paused.w=nil
+    w.invalid=workspace_lock(w)
+    if w.invalid!=.None {return w.invalid}
+    state,e:=os.read_entire_file(path_join(w.root,STATE_FOLDER+"/workspace"),context.temp_allocator)
+    op,re:=store.ref_get(w.repo.s,w.repo.namespace,w.repo.ref)
+    if e!=nil || re!=.None || !slice.equal(state,paused.state) || op!=paused.op {
+        w.invalid=.Stale
+        return w.invalid
+    }
     return .None
 }
 
@@ -776,6 +824,8 @@ Found :: struct {
 // are written; what stops that is in w.waiting, and the next snapshot tries again.
 // what: the command that wrote the files, when one did (commit_snapshot).
 workspace_snapshot :: proc(w:^Workspace,what:="") -> (report:Snapshot_Report,error:Error) {
+    if w.invalid!=.None {return report,w.invalid}
+    if w.lock.file==nil {return report,.Locked}
     if w.closing {
         text_set(w,&w.waiting,"closing this folder was cut short: kai branch <name> --close, from another folder of the project, ends it") or_return
         return report,.Blocked
@@ -1512,12 +1562,18 @@ file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,f:File,path:string,bu
     if sibling!=nil {
         temp=temp_path(path)
         if info,e:=os.lstat(path,context.temp_allocator);e==nil && info.type==.Directory && !folder_clear(path) {return .Blocked}
-        if !private_file && sibling_clone(w,sibling,f.path,address,executable,temp) {
+        if !private_file && sibling_clone(w,sibling,f.path,address,executable,temp,verify_recent=true) {
             clone,e:=os.open(temp,{.Write})
             whole:=e==nil && synced(clone,durable)
             if e==nil {os.close(clone)}
             if whole {
-                if _,g:=file_swap(w,d,temp,buffer.bytes[:]);g!=.Io {return g}
+                if _,g:=file_swap(w,d,temp,buffer.bytes[:]);g!=.Io {
+                    if g==.None {
+                        // CopyFileW does not confirm extent sharing.
+                        when ODIN_OS==.Windows {sync.atomic_add(&w.copied_bytes,f.size)} else {sync.atomic_add(&w.cloned_bytes,f.size)}
+                    }
+                    return g
+                }
             } else {
                 os.remove(temp)
             }
@@ -1549,6 +1605,7 @@ file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,f:File,path:string,bu
     os.close(file)
     if failed==.None && sibling!=nil {
         _,failed=file_swap(w,d,temp,buffer.bytes[:])
+        if failed==.None && w.options.sibling!="" {sync.atomic_add(&w.copied_bytes,total)}
         return failed
     }
     if failed!=.None {os.remove(temp)}
@@ -1776,12 +1833,13 @@ sibling_index :: proc(w:^Workspace,index:^Stat_Index) -> bool {
 }
 
 // Clones the file at relative of the sibling workspace into temp when the
-// sibling's index row says it holds address, settled, and the file still has
-// the row's size, time and inode: its bytes are not read.
+// sibling's index row and file metadata agree. For a recent write, verify
+// the cloned bytes before installing them, even if size and time agree.
 @(private)
-sibling_clone :: proc(w:^Workspace,sibling:^Stat_Index,relative:string,address:store.Hash,executable:bool,temp:string) -> bool {
+sibling_clone :: proc(w:^Workspace,sibling:^Stat_Index,relative:string,address:store.Hash,executable:bool,temp:string,verify_recent:=false) -> bool {
     row,known:=stat_find(sibling,relative)
-    if !known || row.address!=address || row.flags&(STAT_RACY|STAT_ABSENT)!=0 || (row.flags&STAT_EXECUTABLE!=0)!=executable {return false}
+    if !known || row.address!=address || row.flags&STAT_ABSENT!=0 || (row.flags&STAT_EXECUTABLE!=0)!=executable {return false}
+    if row.flags&STAT_RACY!=0 && !verify_recent {return false}
     if root,e:=os.lstat(w.options.sibling,context.temp_allocator);e!=nil || root.type!=.Directory {return false}
     if at:=strings.last_index_byte(relative,'/');at>=0 {
         source:=Workspace{root=w.options.sibling}
@@ -1796,6 +1854,10 @@ sibling_clone :: proc(w:^Workspace,sibling:^Stat_Index,relative:string,address:s
     }
     if !unchanged(path,row,executable) || !base.file_clone(path,temp,file_permissions(executable)) {return false}
     // A writer can finish between the first stat and the copy-on-write snapshot.
+    if row.flags&STAT_RACY!=0 && !clone_verified(temp,row.size,address) {
+        os.remove(temp)
+        return false
+    }
     if unchanged(path,row,executable) {
         // FICLONE copies data only. Keep the original modification time so
         // a clean clone can immediately seed the next workspace.
@@ -1807,6 +1869,16 @@ sibling_clone :: proc(w:^Workspace,sibling:^Stat_Index,relative:string,address:s
     }
     os.remove(temp)
     return false
+}
+
+@(private)
+clone_verified :: proc(path:string,size:u64,address:store.Hash) -> bool {
+    writer:store.Object_Writer
+    if address_writer_init(&writer)!=.None {return false}
+    defer store.object_writer_destroy(&writer)
+    buffer:[65536]u8
+    actual,ok:=file_address(&writer,buffer[:],path,size)
+    return ok && actual==address
 }
 
 // Settles a checkout that did not end, writing nothing: the files came from
@@ -2600,7 +2672,7 @@ workspace_status :: proc(w:^Workspace,allocator:=context.allocator) -> (status:S
 // when set. The source may be open in an editor.
 // Missing when from is no workspace, Other_Store when its repository is not in
 // s, Invalid_Argument when root holds files.
-workspace_add :: proc(w:^Workspace,root:string,s:^store.Store,from:string,identity:Identity,options:=Workspace_Options{},allocator:=context.allocator) -> (error:Error) {
+workspace_add :: proc(w:^Workspace,root:string,s:^store.Store,from:string,identity:Identity,options:=Workspace_Options{},allocator:=context.allocator,base:=Revision{}) -> (error:Error) {
     source:=strings.trim_right(from,"/\\")
     head,found:=state_head_of(source)
     if !found {return .Missing}
@@ -2618,6 +2690,7 @@ workspace_add :: proc(w:^Workspace,root:string,s:^store.Store,from:string,identi
     if working=={} {return .Missing}
     c:=commit_get(s,working,context.temp_allocator) or_return
     parent:=len(c.parents)>0 ? c.parents[0] : working
+    if base!={} {parent=base}
     revision:=workspace_add_to_view(&w.repo,w.repo.workspace,parent) or_return
     empty:=tree_empty(s) or_return
     w.state.repo,w.state.id,w.state.op,w.state.tree=w.repo.id,w.repo.workspace,w.repo.op,empty
@@ -2635,11 +2708,15 @@ workspace_add :: proc(w:^Workspace,root:string,s:^store.Store,from:string,identi
 // workspace_closed once the state is gone. It closes w. kept: the working
 // commit it left, zero when it was empty; saved: the paths of what was saved
 // in its files meanwhile, which stays, in the temp allocator.
-workspace_forget :: proc(w:^Workspace) -> (kept:Revision,saved:[]string,error:Error) {
+workspace_forget :: proc(w:^Workspace,clean_at:=Revision{}) -> (kept:Revision,saved:[]string,error:Error) {
     defer workspace_close(w)
     r:=&w.repo
     if !w.closing {
         workspace_snapshot(w) or_return
+        if clean_at!={} {
+            c:=commit_get(r.s,repo_working(r),context.temp_allocator) or_return
+            if len(c.parents)!=1 || c.parents[0]!=clean_at || !(commit_empty(r,&c) or_return) {return {},nil,.Dirty_Workspace}
+        }
         if len(r.view.workspaces)<2 {return {},nil,.Invalid_Argument} // the last one stays
         mark:=writer_make(context.temp_allocator)
         write_value(&mark,r.id)
@@ -2927,3 +3004,6 @@ workspace_drop_unused :: proc(w:^Workspace) -> (dropped:int,error:Error) {
     }
     return
 }
+
+// The caller only reads the immutable snapshot until workspace_close.
+workspace_unlock :: proc(w:^Workspace) {lock_release(&w.lock)}

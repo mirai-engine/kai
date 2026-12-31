@@ -33,6 +33,7 @@ COMMIT_TEXT_MIN :: 4            // the fewest digits a commit is named by
 Project :: struct {
     workspace:vcs.Workspace,
     host:Host,
+    remote_checked,offline:bool,
     state:rawptr, // what host.open made, which host.close frees
 }
 
@@ -130,7 +131,7 @@ open_why :: proc(root:string,e:vcs.Error,host:=Host{}) -> string {
     #partial switch e {
     case .Missing: return fmt.tprintf("%s does not use Kai yet: kai init%s makes it a workspace",root,host.hints.init)
     case .Locked: return fmt.tprintf("another process holds the workspace at %s: an editor or a command that has it open; do it from there, or close it",root)
-    case .Other_Store: return fmt.tprintf("the workspace at %s belongs to another store: give that store with --store, or start a new history here with kai init --reset",root)
+    case .Other_Store: return fmt.tprintf("the workspace at %s belongs to another store. Select the original store with --store or KAI_HOME, restore its backup, or clone into a new folder",root)
     }
     return vcs.error_text(e)
 }
@@ -500,7 +501,7 @@ undo :: proc(w:^vcs.Workspace,t:^remote.Machine,steps:int,to:string,changed:^[dy
     if to!="" {target=op_find(r,to) or_return}
     previous:=vcs.repo_working(r)
     undone=op_walk(w,steps,false,allocator,target) or_return
-    if t!=nil {backup_abandoned(w,t,previous)}
+    if t!=nil {backup_abandoned(w,t,previous) or_return}
     if len(shared)>0 {
         g:=graph_of(r.s,r.view.heads[:])
         for target in shared {undone.pushed||=!vcs.graph_reaches(&g,r.view.heads[:],target)}
@@ -680,4 +681,10 @@ conflict_sides :: proc(w:^vcs.Workspace,path:string,allocator:=context.temp_allo
 // the first time (vcs.machine_identity).
 identity_load :: proc(s:^store.Store) -> (identity:vcs.Identity,error:vcs.Error) {
     return vcs.machine_identity(s)
+}
+
+// Keep acquisition failures visible even on early returns from a transfer.
+@(private)
+resume_workspace :: proc(pause:^vcs.Workspace_Pause,error:^vcs.Error) {
+    if e:=vcs.workspace_resume(pause);e!=.None {error^=e}
 }

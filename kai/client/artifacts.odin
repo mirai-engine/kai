@@ -29,7 +29,9 @@ project_connect :: proc(p:^Project,t:^remote.Machine,se:^remote.Session,cancel:^
 
 // The builds recorded of the commit text names ("": of every commit) for
 // platform and label ("": any), in the order they were made.
-artifacts :: proc(p:^Project,t:^remote.Machine,commit,platform,label:string,out:^[dynamic]Artifact_View,allocator:=context.temp_allocator,cancel:^bool=nil) -> vcs.Error {
+artifacts :: proc(p:^Project,t:^remote.Machine,commit,platform,label:string,out:^[dynamic]Artifact_View,allocator:=context.temp_allocator,cancel:^bool=nil) -> (error:vcs.Error) {
+    paused:=vcs.workspace_pause(&p.workspace)
+    defer resume_workspace(&paused,&error)
     of:vcs.Revision
     if commit!="" {of=revision_resolve(p,t,commit) or_return}
     se:remote.Session
@@ -54,6 +56,8 @@ artifacts :: proc(p:^Project,t:^remote.Machine,commit,platform,label:string,out:
 // The server has the commit first (a push or a backup sends it).
 // keep_count, keep_days: how many of its platform and label stay, and how long (0: all, for ever).
 artifact_record :: proc(p:^Project,t:^remote.Machine,commit,path,platform,label:string,keep_count,keep_days:u16,cancel:^bool=nil) -> (made:authority.Artifact_Record,error:vcs.Error) {
+    paused:=vcs.workspace_pause(&p.workspace)
+    defer resume_workspace(&paused,&error)
     made={platform=platform,label=label,keep_count=keep_count,keep_days=keep_days}
     made.commit=revision_resolve(p,t,commit) or_return
     read:bool
@@ -70,6 +74,8 @@ artifact_record :: proc(p:^Project,t:^remote.Machine,commit,path,platform,label:
 
 // Forgets the build of a commit, platform and label.
 artifact_drop :: proc(p:^Project,t:^remote.Machine,commit,platform,label:string,cancel:^bool=nil) -> (dropped:bool,error:vcs.Error) {
+    paused:=vcs.workspace_pause(&p.workspace)
+    defer resume_workspace(&paused,&error)
     of:=revision_resolve(p,t,commit) or_return
     se:remote.Session
     l:=project_connect(p,t,&se,cancel) or_return

@@ -51,6 +51,7 @@ run :: proc(args:[]string,setup:=SETUP) -> int {
     t:remote.Machine
     if e:=remote.machine_open(&t,&s);e!=.None {return fail_why(a,verb,&t)}
     defer remote.machine_close(&t)
+    a.store,a.account,a.endpoint=s.root,t.handle,remote.server_host(t.server)
     switch verb {
     case "signup","login","approve","join","whoami","repos": return cmd_account(verb,&t,a)
     case "team": return cmd_team(&t,a)
@@ -58,6 +59,7 @@ run :: proc(args:[]string,setup:=SETUP) -> int {
     case "clone": return cmd_clone(&t,a)
     }
     root:=client.path_absolute(a.folder)
+    a.root=root
     if !os.is_dir(root) {
         say(a,os.stderr,"kai: %s is no folder: give a project's with --project",root)
         return 2
@@ -91,10 +93,25 @@ run :: proc(args:[]string,setup:=SETUP) -> int {
         if text:=client.gitignore_text(root);text!="" {fmt.println(text)}
         return 0
     }
-    if e:=client.project_open(p,root,&s,a.host);e!=.None {
-        say(a,os.stderr,"kai %s: %s",verb,client.open_why(root,e,a.host))
-        return 1
+    // A slow server must not serialize local readers or block a commit.
+    id,_:=vcs.workspace_repo_of(root)
+    if verb=="status" || verb=="log" || verb=="branch" && len(a.positionals)==0 {
+        if l,linked:=remote.machine_link_of(&t,id);linked {
+            client.refresh_repo(p,&t,l)
+            t.why=""
+        }
     }
+    if verb=="push" && a.team!="" {
+        if e:=refresh_account(&t);e!=.None {return fail_why(a,verb,&t,e)}
+    }
+    if e:=client.project_open(p,root,&s,a.host);e!=.None {
+        why:=client.open_why(root,e,a.host)
+        if e==.Other_Store {
+            why=fmt.tprintf("%s. Effective store %s (format %s), account %s, server %s",why,a.store,store.LAYOUT_VERSION,a.account!=""?a.account:"signed out",a.endpoint!=""?a.endpoint:"unconfigured")
+        }
+        return fail_said(a,verb,e,why)
+    }
+    if p.workspace.repo.id!=id {p.remote_checked,p.offline=false,false}
     defer client.project_close(p)
     code:=cmd_project(verb,p,&t,a)
     w:=&p.workspace
@@ -186,7 +203,31 @@ transfer_stop :: proc(x:^Transfer) {
 
 @(private)
 fail_said :: proc(a:^Args,command:string,e:vcs.Error,why:string,w:^vcs.Workspace=nil) -> int {
-    say(a,os.stderr,"kai %s: %s",command,why!=""?why:vcs.workspace_why(w,e))
+    message:=why!=""?why:vcs.workspace_why(w,e)
+    if .Json in a.flags {
+        code:="failed"
+        #partial switch e {
+        case .Locked: code=w==nil || w.invalid==.Locked?"workspace_busy":"locked"
+        case .Dirty_Workspace,.Blocked: code="dirty_workspace"
+        case .Merge_Conflicts: code="merge_conflicts"
+        case .Stale,.Target_Changed: code="target_changed"
+        case .Unreachable: code="offline"
+        case .Other_Store: code="other_store"
+        }
+        paths:[]string
+        if w!=nil && (e==.Merge_Conflicts || e==.Invalid_Argument && len(w.state.conflicts)>0 && (command=="merge" || command=="push")) {
+            paths=client.workspace_conflicts(w)
+            code="merge_conflicts"
+        }
+        print_report(struct {
+            error,message,workspace,store,store_version,account,server:string,
+            ran,offline:bool,
+            conflicts:int,
+            conflict_paths:[]string,
+        }{code,message,a.root,a.store,store.LAYOUT_VERSION,a.account,a.endpoint,w!=nil && w.invalid==.Locked,e==.Unreachable,len(paths),paths[:]})
+        return 1
+    }
+    say(a,os.stderr,"kai %s: %s",command,message)
     return 1
 }
 
@@ -264,6 +305,7 @@ cmd_clean :: proc(s:^store.Store,t:^remote.Machine,cache:store.Cache_Policy,a:^A
     if .Remote in a.flags {
         p:=new(client.Project,context.temp_allocator)
         root:=client.path_absolute(a.folder)
+        a.root=root
         if e:=client.project_open(p,root,s,a.host);e!=.None {return fail_error(a,"clean",e)}
         defer client.project_close(p)
         n,e:=client.heads_retire(p,t,len(a.positionals)==0?"all":a.positionals[0])
@@ -297,12 +339,10 @@ cmd_clean :: proc(s:^store.Store,t:^remote.Machine,cache:store.Cache_Policy,a:^A
 
 @(private)
 fail_error :: proc(a:^Args,verb:string,e:vcs.Error,w:^vcs.Workspace=nil) -> int {
-    say(a,os.stderr,"kai %s: %s",verb,vcs.workspace_why(w,e))
-    return 1
+    return fail_said(a,verb,e,"",w)
 }
 
 @(private)
 fail_why :: proc(a:^Args,verb:string,t:^remote.Machine,e:=vcs.Error.None,w:^vcs.Workspace=nil) -> int {
-    say(a,os.stderr,"kai %s: %s",verb,t.why!=""?t.why:e!=.None?vcs.workspace_why(w,e):"it failed")
-    return 1
+    return fail_said(a,verb,e,t.why!=""?t.why:e!=.None?vcs.workspace_why(w,e):"it failed",w)
 }
