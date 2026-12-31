@@ -756,6 +756,18 @@ commit_new :: proc(r:^Repo,parents:[]Revision,description:="",closing:Maybe(stri
         if take.source!="" {
             b:=view_branch(&r.view,take.source)
             if b==nil || (branch_stands(r,b) or_return)!=take.source_tip {return {},.Target_Changed}
+            // Landing an already integrated source needs no new working
+            // commit either. The client closes open folders after this turn.
+            if len(parents)==1 && parents[0]==take.expected {
+                if view_branch_workspace(&r.view,take.source)=={} {
+                    if b.protected || b.name==BRANCH_DEFAULT {
+                        if take.source_tip!=take.expected {branch_advance(r,take.source,take.source_tip,take.expected) or_return}
+                    } else {
+                        branch_remove(r,take.source) or_return
+                    }
+                }
+                return left,.None
+            }
         }
     }
     for &p in parents {

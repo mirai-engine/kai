@@ -137,3 +137,102 @@ main_is_checked_before_branch_and_land :: proc(t:^testing.T) {
     testing.expect_value(t,blocked,vcs.Error.Unreachable)
     testing.expect(t,solo_stands(&b,"main")==tip && solo_stands(&b,"later")==saved)
 }
+
+@(test)
+land_skips_empty_and_retires_missing_folders :: proc(t:^testing.T) {
+    a:Solo
+    sv:hub.Server
+    if !personal_open(t,&a,&sv,"kai-land-empty") {return}
+    defer hub.server_stop(&sv)
+    defer solo_close(&a)
+    for name in ([]string{"empty","reverted","gone"}) {
+        base:=solo_stands(&a,"main")
+        working:=vcs.repo_working(&a.p.workspace.repo)
+        opened,e:=branch_start(&a.p,&a.m,name,"","",false)
+        if !testing.expect_value(t,e,vcs.Error.None) {return}
+        other:Project
+        if !testing.expect_value(t,project_open(&other,opened.path,&a.s),vcs.Error.None) {return}
+        if name!="empty" {
+            write(t,opened.path,"new","committed")
+            _,ce:=commit(&other,&a.m,"add",nil,nil)
+            testing.expect_value(t,ce,vcs.Error.None)
+        }
+        if name=="reverted" {
+            testing.expect(t,os.remove(path_join(opened.path,"new"))==nil)
+            _,ce:=commit(&other,&a.m,"remove",nil,nil)
+            testing.expect_value(t,ce,vcs.Error.None)
+        }
+        _,_,pe:=push(&other,&a.m,{},nil)
+        testing.expect_value(t,pe,vcs.Error.None)
+        project_close(&other)
+        if name=="gone" {testing.expect(t,os.remove_all(opened.path)==nil)}
+        result,le:=land(&a.p,&a.m,name)
+        if !testing.expectf(t,le==.None && result.removed && !os.exists(opened.path) && result.shared_cleanup=="removed","%v %v %s",le,result,a.m.why) {return}
+        testing.expect_value(t,len(a.p.workspace.repo.view.workspaces),1)
+        testing.expect_value(t,refresh(&a.p,&a.m),vcs.Error.None)
+        shared,_:=branch_shared(&a.p,&a.m,"main")
+        _,exists:=branch_shared(&a.p,&a.m,name)
+        testing.expect(t,!exists)
+        if name=="gone" {
+            testing.expect(t,result.cleanup=="folder already gone; branch removed" && result.published && result.published_commits==1 && shared!=base)
+            testing.expect_value(t,read_text(a.root,"new"),"committed")
+        } else {
+            testing.expectf(t,result.already && result.commit=="" && !result.published && result.published_commits==0 && result.revision==revision_text(base),"%v",result)
+            testing.expect_value(t,shared,base)
+            testing.expect_value(t,solo_stands(&a,"main"),base)
+            testing.expect_value(t,vcs.repo_working(&a.p.workspace.repo),working)
+        }
+    }
+}
+
+@(test)
+branch_from_dirty_behind_and_diverged_main :: proc(t:^testing.T) {
+    a,b:Solo
+    sv:hub.Server
+    if !personal_open(t,&a,&sv,"kai-branch-base") {return}
+    defer hub.server_stop(&sv)
+    defer solo_close(&a)
+    if !personal_copy(t,&a,&b,"desktop") {return}
+    defer solo_close(&b)
+    local:=solo_stands(&b,"main")
+    write(t,a.root,"remote","shared")
+    tip,_,e:=push(&a.p,&a.m,{closing="advance"},nil)
+    if !testing.expect_value(t,e,vcs.Error.None) {return}
+    write(t,b.root,"local","uncommitted")
+    isolated,be:=branch_start(&b.p,&b.m,"fresh","","",false)
+    if !testing.expectf(t,be==.None && isolated.uncommitted_left_in_source && isolated.revision==revision_text(tip),"%v %v %s",be,isolated,b.m.why) {return}
+    testing.expect_value(t,solo_stands(&b,"main"),local)
+    testing.expect_value(t,read_text(b.root,"local"),"uncommitted")
+    testing.expect_value(t,read_text(b.root,"remote"),"<missing>")
+    testing.expect_value(t,read_text(isolated.path,"local"),"<missing>")
+    testing.expect_value(t,read_text(isolated.path,"remote"),"shared")
+    own:=solo_commit(t,&b,"diverge")
+    for name in ([]string{"apart","inplace"}) {
+        opened,oe:=branch_start(&b.p,&b.m,name,"","",name=="inplace")
+        if !testing.expectf(t,oe==.None && opened.main_diverged && opened.revision==revision_text(own),"%v %v %s",oe,opened,b.m.why) {return}
+        testing.expect_value(t,read_text(opened.path,"local"),"uncommitted")
+        if name=="inplace" {solo_switch(t,&b,"main")}
+        _,le:=land(&b.p,&b.m,name)
+        testing.expect(t,le==.Target_Changed && strings.contains(b.m.why,"diverged"))
+        testing.expect_value(t,solo_stands(&b,"main"),own)
+    }
+}
+
+@(test)
+land_counts_earlier_main_commits :: proc(t:^testing.T) {
+    a:Solo
+    sv:hub.Server
+    if !personal_open(t,&a,&sv,"kai-land-count") {return}
+    defer hub.server_stop(&sv)
+    defer solo_close(&a)
+    for name in ([]string{"one","two"}) {
+        write(t,a.root,name,name)
+        solo_commit(t,&a,name)
+    }
+    testing.expect_value(t,branch_new(&a.p,&a.m,"topic"),vcs.Error.None)
+    write(t,a.root,"topic","new")
+    solo_commit(t,&a,"topic")
+    solo_switch(t,&a,"main")
+    result,e:=land(&a.p,&a.m,"topic")
+    testing.expectf(t,e==.None && result.published && result.published_commits==3,"%v %v %s",e,result,a.m.why)
+}

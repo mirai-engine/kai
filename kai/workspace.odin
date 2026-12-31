@@ -366,7 +366,7 @@ workspace_pause :: proc(w:^Workspace) -> Workspace_Pause {
     return {w,state,op}
 }
 
-workspace_resume :: proc(paused:^Workspace_Pause) -> Error {
+workspace_resume :: proc(paused:^Workspace_Pause,allow_snapshots:=false) -> Error {
     w:=paused.w
     if w==nil {return .None}
     paused.w=nil
@@ -375,10 +375,34 @@ workspace_resume :: proc(paused:^Workspace_Pause) -> Error {
     state,e:=os.read_entire_file(path_join(w.root,STATE_FOLDER+"/workspace"),context.temp_allocator)
     op,re:=store.ref_get(w.repo.s,w.repo.namespace,w.repo.ref)
     if e!=nil || re!=.None || !slice.equal(state,paused.state) || op!=paused.op {
-        w.invalid=.Stale
+        if allow_snapshots && e==nil && re==.None && resume_snapshots(w,paused.op,op,state) {return .None}
+        w.invalid=.Workspace_Changed
         return w.invalid
     }
     return .None
+}
+
+// After publication close_as can leave later edits on disk for the new
+// working copy. Accept only snapshots of this same workspace since pause.
+// A switch, commit, partial checkout or interrupted write needs a fresh open.
+@(private)
+resume_snapshots :: proc(w:^Workspace,before,op:store.Hash,state:[]u8) -> bool {
+    if op==before || os.exists(path_join(w.root,STATE_FOLDER+"/"+CLOSING)) {return false}
+    for at:=op;at!=before; {
+        o,ok:=op_get_kept(w.repo.s,at)
+        if !ok || o.kind!=.Snapshot || o.workspace!=w.state.id || len(o.parents)!=1 {return false}
+        at=o.parents[0]
+    }
+    if repo_refresh(&w.repo)!=.None || w.repo.op!=op {return false}
+    current,e:=commit_get(w.repo.s,repo_working(&w.repo),context.temp_allocator)
+    if e!=.None {return false}
+    next:=w.state
+    next.op,next.tree=op,current.tree
+    expected,err:=state_encode(&next,context.temp_allocator)
+    if err!=.None || !slice.equal(state,expected) {return false}
+    w.state=next
+    index_load(w)
+    return true
 }
 
 // A new repository whose first workspace is root, with its files as they are
@@ -2751,7 +2775,7 @@ workspace_forget :: proc(w:^Workspace,clean_at:=Revision{}) -> (kept:Revision,sa
 
 // The end of workspace_forget, which any workspace of the repository may do:
 // takes the workspace id out of the view and what Kai keeps out of its folder.
-workspace_closed :: proc(r:^Repo,id:Workspace_Id,folder:string) -> (kept:Revision,error:Error) {
+workspace_closed :: proc(r:^Repo,id:Workspace_Id,folder:string,missing:=false) -> (kept:Revision,error:Error) {
     {
         repo_enter(r) or_return
         defer repo_leave(r)
@@ -2775,8 +2799,11 @@ workspace_closed :: proc(r:^Repo,id:Workspace_Id,folder:string) -> (kept:Revisio
             tx_commit(&tx,.Workspace,"forget workspace") or_return
         }
     }
-    state_remove(folder)
-    os.remove(folder)
+    // A missing folder might have been recreated with unrelated contents.
+    if !missing {
+        state_remove(folder)
+        os.remove(folder)
+    }
     buffer:[64]u8
     store.ref_remove(r.s,r.namespace,index_ref(id,&buffer))
     store.ref_remove(r.s,MACHINE_NAMESPACE,folder_ref(id,&buffer))

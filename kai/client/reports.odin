@@ -127,6 +127,7 @@ Sent_Report :: struct {
     chunks,bytes:i64,
     taken:[]string,       // the team's branches main took in with it
     ended,left:int,       // of a push --wip with nothing to send: older ones it ended, and those of other changes that stay
+    published:bool `json:",omitempty"`,
 }
 
 Pull_Report :: struct {
@@ -306,7 +307,7 @@ branch_report :: proc(p:^Project,t:^remote.Machine,allocator:=context.temp_alloc
 
 sent_report :: proc(p:^Project,revision:vcs.Revision,pushed:Pushed,allocator:=context.temp_allocator) -> Sent_Report {
     text,_:=move_commit(p.workspace.repo.s,revision,allocator)
-    return {text,revision_text(revision,allocator),pushed.branch,pushed.server,pushed.chunks,pushed.bytes,pushed.taken,pushed.ended,pushed.left}
+    return {text,revision_text(revision,allocator),pushed.branch,pushed.server,pushed.chunks,pushed.bytes,pushed.taken,pushed.ended,pushed.left,pushed.published}
 }
 
 pull_report :: proc(p:^Project,pulled:Pulled,allocator:=context.temp_allocator) -> Pull_Report {

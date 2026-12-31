@@ -75,13 +75,21 @@ removing it from the server.
 leaves this folder on its branch. Use `--from main` or another revision to
 choose the starting point. `--in <folder>` chooses your own folder. Kai tries
 to clone matching files with copy-on-write and copies the rest. The reply
-includes `path`, `cloned_bytes` and `copied_bytes`. The existing `--cow`
-option still works. Use `--here` to take local edits onto a branch in place.
+includes `path`, `cloned_bytes` and `copied_bytes`. Uncommitted edits stay in the
+original folder (`uncommitted_left_in_source`). Use `--here` to take those
+edits onto a branch in place. If local `main` is behind and dirty, the new
+isolated branch starts at shared `main` and the original folder stays put.
+If the two tips diverged, Kai starts from local `main` and reports
+`main_diverged`. Reconcile the tips before landing.
 
 Run `kai land lighting` in the clean target folder. Kai combines the committed
 changes into one commit with the latest target as its only parent. In a linked
-repository landing on `main` publishes that commit conditionally. A local-only
-repository needs no connection. To land exactly what you verified, pass the
+repository landing on `main` publishes that commit conditionally.
+`published_commits` counts the landing and any earlier local commits newly
+shared on `main`. If the merged files already match the target, Kai returns
+`already: true` with the target revision and retires the temporary branch
+without creating or publishing a commit. A local-only repository needs no
+connection. To land exactly what you verified, pass the
 full `revision` from each folder's `kai status --json`.
 
 ```sh
@@ -93,8 +101,14 @@ A successful landing removes the temporary branch and its clean managed
 folder. Check `cleanup` for folders kept because they are busy, contain edits
 or unknown files, or were chosen with `--in`. Protected local branches stay
 and advance when clean. Only the exact shared source revision can be retired.
-If publication succeeds and local adoption is interrupted, check shared
-`main` and pull it before retrying.
+If the local folder changes before `push` sends a revision, Kai reports
+`branch_changed`. Edits captured during publication stay uncommitted on
+top of the pushed revision. If `push` or `land` succeeds on the server but
+cannot finish locally, the error includes `published: true`. Check the
+published branch and pull it before retrying.
+
+Plain `kai log` reads local history and cached device information. Use
+`kai status` to refresh the shared state.
 
 `status --json` and `branch --json` distinguish the current branch `revision`
 from the working copy and `shared_revision`. Check `remote_checked`, `offline`
@@ -103,8 +117,8 @@ and `sync` before relying on the shared tip. Unknown `ahead` and `behind` are
 target. A cached offline pull never claims to be up to date.
 
 A failed command returns a nonzero exit code. With `--json`, check `error`
-for `workspace_busy`, `dirty_workspace`, `merge_conflicts`, `target_changed`,
-`offline` or `other_store`. A lock timeout includes `workspace` and `ran`.
+for `branch_busy`, `branch_changed`, `dirty_branch`, `merge_conflicts`, `target_changed`,
+`offline` or `other_store`. A lock timeout includes `path` and `ran`.
 Conflicts include `conflicts` and `conflict_paths`. A regular `merge` leaves
 conflicts in the working copy for `kai resolve`.
 

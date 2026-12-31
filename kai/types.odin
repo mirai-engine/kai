@@ -94,6 +94,7 @@ Error :: enum u8 {
     Merge_Conflicts,
     Target_Changed,
     Code_Apart,       // both sides of a merge changed the code a Nexus change attaches, which Kai does not merge
+    Workspace_Changed, // another command updated the folder while the lock was released
 }
 
 error_text :: proc(error:Error) -> string {
@@ -121,6 +122,7 @@ error_text :: proc(error:Error) -> string {
     case .Busy: return "another workspace of the repository changed at the same moment what this works on: run it again"
     case .Dirty_Workspace: return "commit or restore the changes in the target workspace first"
     case .Merge_Conflicts: return "the changes conflict"
+    case .Workspace_Changed: return "the local workspace changed while Kai was talking to the server. Check kai status before retrying"
     case .Target_Changed: return "the verified revision changed. Check the branch again"
     case .Code_Apart: return "both sides changed the Nexus code of these changes, which Kai does not merge: commit yours and merge them with Nexus, or take yours back with kai undo and run it again"
     case .Merged: return "that operation only merged what two workspaces of the repository wrote apart and made no edit of its own: undo the operation under it that made the edit, from the workspace that made it"

@@ -18,7 +18,7 @@ import "kai:store"
 
 @(test)
 old_commands_are_usage_errors :: proc(t:^testing.T) {
-    for args in ([][]string{{"publish"},{"wip-push"},{"wip-pull"},{"heads"},{"team","me"},{"server-stats","studio"},{"team","repo","studio","add","public"},{"team","repo","studio","access","game","public"},{"log","--published"},{"branch","x","--in","other","--cow"},
+    for args in ([][]string{{"publish"},{"wip-push"},{"wip-pull"},{"heads"},{"team","me"},{"server-stats","studio"},{"team","repo","studio","add","public"},{"team","repo","studio","access","game","public"},{"log","--published"},{"branch","x","--cow"},{"branch","x","--here","--in","other"},
         {"branch","x@team","--remove"},{"branch","x@team","--protect"},{"branch","x@remote","--unprotect"},
         {"branch","x","--remote"},{"branch","x","--remove","--force"},{"branch","x","--remote","--protect","--force"},
         {"access","public","--force"},{"log","--backups","--ops"}}) {
@@ -156,7 +156,7 @@ dispatch_personal_workflow :: proc(t:^testing.T) {
     command(t,b,{"branch","work","--remote","--remove","--force","--project",other})
     command(t,a,{"switch","main","--project",root})
     command(t,a,{"branch","work","--remove","--project",root})
-    command(t,a,{"branch","task","--cow","--project",root})
+    command(t,a,{"branch","task","--project",root})
     cow:=fmt.tprintf("%s/mac/workspaces/game-%s",folder,status.repo_id[:min(8,len(status.repo_id))])
     testing.expect(t,os.is_dir(fmt.tprintf("%s/task",cow)),cow)
     command(t,a,{"branch","task","--close","--project",root})
@@ -167,7 +167,8 @@ dispatch_personal_workflow :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(event,"backed_up"),event)
     testing.expect(t,strings.contains(command(t,a,{"log","--backups","--project",root}),"offline"))
     testing.expect(t,strings.contains(command(t,b,{"status","--project",other}),"macpro has 1 unpushed commit"))
-    testing.expect(t,strings.contains(command(t,b,{"log","--project",other}),"Other devices (unpushed):"))
+    history:=command(t,b,{"log","--project",other})
+    testing.expect(t,strings.contains(history,"Cached device information") && strings.contains(history,"Other devices (unpushed):"),history)
     command(t,b,{"pull","--project",other})
     testing.expect(t,os.write_entire_file(file,transmute([]u8)string("draft in progress"))==nil)
     command(t,a,{"push","--wip","--project",root})
@@ -601,7 +602,7 @@ parallel_queries_and_timeout :: proc(t:^testing.T) {
     if !testing.expect_value(t,client.project_open(&p,root,&s),vcs.Error.None) {return}
     defer client.project_close(&p)
     reply:=command(t,path,{"commit","--project",root,"--json","-m","blocked"},expected=1)
-    testing.expect(t,strings.contains(reply,`"error":"workspace_busy"`) && strings.contains(reply,`"ran":false`) && strings.contains(reply,root),reply)
+    testing.expect(t,strings.contains(reply,`"error":"branch_busy"`) && strings.contains(reply,`"ran":false`) && strings.contains(reply,root),reply)
 }
 
 @(test)
@@ -619,7 +620,7 @@ conflict_replies :: proc(t:^testing.T) {
     command(t,path,{"switch","main","--project",root})
     testing.expect(t,os.write_entire_file(file,transmute([]u8)string("main"))==nil)
     dirty:=command(t,path,{"land","task","--project",root,"--json"},expected=1)
-    testing.expect(t,strings.contains(dirty,`"error":"dirty_workspace"`),dirty)
+    testing.expect(t,strings.contains(dirty,`"error":"dirty_branch"`),dirty)
     command(t,path,{"commit","--project",root,"-m","main"})
     stale:=command(t,path,{"land","task","--expect-target","stale","--project",root,"--json"},expected=1)
     testing.expect(t,strings.contains(stale,`"error":"target_changed"`),stale)
@@ -628,4 +629,71 @@ conflict_replies :: proc(t:^testing.T) {
         testing.expect(t,strings.contains(reply,`"error":"merge_conflicts"`) && strings.contains(reply,`"conflicts":1`) &&
             strings.contains(reply,`"conflict_paths":["same.txt"]`),reply)
     }
+}
+
+@(test)
+isolated_branch_notices_and_empty_land :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-cli-branch")
+    root,path:=fmt.tprintf("%s/game",folder),fmt.tprintf("%s/store",folder)
+    os.make_directory_all(root)
+    draft:=fmt.tprintf("%s/draft",root)
+    testing.expect(t,os.write_entire_file(draft,transmute([]u8)string("base"))==nil)
+    command(t,path,{"init","--project",root})
+    command(t,path,{"commit","--project",root,"-m","base"})
+    testing.expect(t,os.write_entire_file(draft,transmute([]u8)string("edits"))==nil)
+    text:=command(t,path,{"branch","one","--project",root})
+    testing.expect(t,strings.contains(text,"Uncommitted changes") && strings.contains(text,root),text)
+    reply:=command(t,path,{"branch","two","--project",root,"--json"})
+    opened:client.Branch_Opened
+    if !testing.expect(t,json.unmarshal(transmute([]u8)reply,&opened,allocator=context.temp_allocator)==nil && opened.uncommitted_left_in_source,reply) {return}
+    bytes,_:=os.read_entire_file(fmt.tprintf("%s/draft",opened.path),context.temp_allocator)
+    testing.expect_value(t,string(bytes),"base")
+    testing.expect(t,os.write_entire_file(draft,transmute([]u8)string("base"))==nil)
+    text=command(t,path,{"land","one","--project",root})
+    testing.expect(t,strings.contains(text,"already integrated"),text)
+    testing.expect(t,os.remove_all(opened.path)==nil)
+    reply=command(t,path,{"land","two","--project",root,"--json"})
+    landed:client.Land_Result
+    testing.expect(t,json.unmarshal(transmute([]u8)reply,&landed,allocator=context.temp_allocator)==nil &&
+        landed.already && landed.removed && landed.revision==opened.revision && landed.cleanup=="folder already gone; branch removed",reply)
+}
+
+@(test)
+push_reports_publication_after_concurrent_switch :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-cli-push-race")
+    root,path:=fmt.tprintf("%s/game",folder),fmt.tprintf("%s/store",folder)
+    sv:hub.Server
+    pauses:hub.Pauses
+    why,ok:=hub.server_start(&sv,{root=fmt.tprintf("%s/hub",folder),host="127.0.0.1",port=-1,open=true,pauses=&pauses})
+    if !testing.expect(t,ok,why) {return}
+    defer hub.server_stop(&sv)
+    server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
+    account(t,path,server,"ana","Ana","macpro")
+    os.make_directory_all(root)
+    file:=fmt.tprintf("%s/file",root)
+    testing.expect(t,os.write_entire_file(file,transmute([]u8)string("initial"))==nil)
+    command(t,path,{"init","--project",root})
+    initial:=command(t,path,{"push","--project",root,"-m","initial","--json"})
+    testing.expect(t,strings.contains(initial,`"published":true`),initial)
+    testing.expect(t,os.write_entire_file(file,transmute([]u8)string("sent"))==nil)
+    Change :: struct {root,path:string,pauses:^hub.Pauses,changed:bool}
+    change:=Change{root,path,&pauses,false}
+    hub.pause_arm(&pauses,.Ref_Write)
+    changer:=thread.create_and_start_with_poly_data(&change,proc(x:^Change) {
+        defer vcs.thread_end()
+        defer hub.pause_release(x.pauses,.Ref_Write)
+        if !hub.pause_reached(x.pauses,.Ref_Write) {return}
+        s,e:=store.open(x.path)
+        if e!=.None {return}
+        defer store.close(&s)
+        p:client.Project
+        if client.project_open(&p,x.root,&s)!=.None {return}
+        defer client.project_close(&p)
+        x.changed=vcs.branch_new(&p.workspace.repo,"side")==.None
+    })
+    reply:=command(t,path,{"push","--project",root,"-m","publish","--json"},expected=1)
+    thread.join(changer)
+    thread.destroy(changer)
+    testing.expect(t,change.changed && strings.contains(reply,`"published":true`) && strings.contains(reply,`"branch":"main"`) &&
+        strings.contains(reply,"kai pull") && !strings.contains(reply,"target_changed"),reply)
 }

@@ -95,7 +95,8 @@ run :: proc(args:[]string,setup:=SETUP) -> int {
     }
     // A slow server must not serialize local readers or block a commit.
     id,_:=vcs.workspace_repo_of(root)
-    if verb=="status" || verb=="log" || verb=="branch" && len(a.positionals)==0 {
+    // Local history uses cached device names. Only remote history needs a refresh.
+    if verb=="status" || verb=="log" && (.Pushed in a.flags || .Backups in a.flags) || verb=="branch" && len(a.positionals)==0 {
         if l,linked:=remote.machine_link_of(&t,id);linked {
             client.refresh_repo(p,&t,l)
             t.why=""
@@ -207,9 +208,10 @@ fail_said :: proc(a:^Args,command:string,e:vcs.Error,why:string,w:^vcs.Workspace
     if .Json in a.flags {
         code:="failed"
         #partial switch e {
-        case .Locked: code=w==nil || w.invalid==.Locked?"workspace_busy":"locked"
-        case .Dirty_Workspace,.Blocked: code="dirty_workspace"
+        case .Locked: code=w==nil || w.invalid==.Locked?"branch_busy":"locked"
+        case .Dirty_Workspace,.Blocked: code="dirty_branch"
         case .Merge_Conflicts: code="merge_conflicts"
+        case .Workspace_Changed: code="branch_changed"
         case .Stale,.Target_Changed: code="target_changed"
         case .Unreachable: code="offline"
         case .Other_Store: code="other_store"
@@ -220,7 +222,7 @@ fail_said :: proc(a:^Args,command:string,e:vcs.Error,why:string,w:^vcs.Workspace
             code="merge_conflicts"
         }
         print_report(struct {
-            error,message,workspace,store,store_version,account,server:string,
+            error,message,path,store,store_version,account,server:string,
             ran,offline:bool,
             conflicts:int,
             conflict_paths:[]string,

@@ -190,6 +190,8 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
             opened,e:=client.branch_start(p,t,name,a.from,a.within,.Here in a.flags)
             if e!=.None {return fail_why(a,verb,t,e,w)}
             if .Json in a.flags {return print_report(opened)}
+            if opened.main_diverged {fmt.println("Local and shared main have diverged. Starting from local main. Reconcile main before landing.")}
+            if opened.uncommitted_left_in_source {fmt.printfln("Uncommitted changes remain in the original folder %s.",w.root)}
             if opened.offline {fmt.printfln("Offline. Using cached revision %s.",opened.revision)}
             fmt.printfln("%s is open in %s (cloned %d bytes, copied %d bytes).",name,opened.path,opened.cloned_bytes,opened.copied_bytes)
             return 0
@@ -390,7 +392,10 @@ cmd_server :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> i
         transfer_stop(&x)
         // Said also when the rest of the push failed: the repository is there.
         if !linked {if said:=first_push_text(p,t);said!="" {fmt.fprintln(e!=.None?os.stderr:said_to(a),said)}}
-        if e!=.None {return fail_why(a,verb,t,e,w)}
+        if e!=.None {
+            if pushed.published {return published_error(a,verb,w,e,t.why,pushed.branch,client.hex(revision[:]))}
+            return fail_why(a,verb,t,e,w)
+        }
         c,_:=vcs.commit_get(w.repo.s,revision,context.temp_allocator)
         if .Json in a.flags {return print_report(client.sent_report(p,revision,pushed))}
         say(a,os.stdout,"%s",client.push_text(client.commit_text(c.id),pushed))
@@ -433,18 +438,20 @@ cmd_server :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> i
         }
         if e!=.None {
             if result.published {
-                if .Json in a.flags {
-                    print_report(struct {error,message:string,published,ran:bool,workspace:string}{
-                        e==.Locked?"workspace_busy":"local_update_failed","Published on main. Pull main to reconcile the changed local workspace.",true,true,w.root,
-                    })
-                    return 1
-                }
-                return fail_said(a,verb,e,"Published on main. Pull main to reconcile the changed local workspace.",w)
+                message:=fmt.tprintf("Published %d %s on main. Pull main to reconcile the changed local workspace.",result.published_commits,result.published_commits==1?"commit":"commits")
+                return published_error(a,verb,w,e,message,result.target,result.revision,result.published_commits)
             }
             return fail_why(a,verb,t,e,w)
         }
         if .Json in a.flags {return print_report(result)}
-        fmt.printfln("Landed %s on %s as %s.",result.source,result.target,result.commit)
+        if result.already {
+            fmt.printfln("%s is already integrated into %s. No new commit.",result.source,result.target)
+        } else {
+            fmt.printfln("Landed %s on %s as %s.",result.source,result.target,result.commit)
+        }
+        if n:=result.published_commits-1;n>0 {
+            fmt.printfln("Also published %d earlier local %s on main.",n,n==1?"commit":"commits")
+        }
         if result.cleanup!="" {fmt.printfln("%s: %s",result.path,result.cleanup)}
         if result.shared_cleanup!="" {fmt.printfln("Shared %s: %s",result.source,result.shared_cleanup)}
         if result.removed {fmt.printfln("Removed branch %s.",result.source)}
@@ -814,7 +821,10 @@ description_line :: proc(text:string) -> string {
 devices_print :: proc(p:^client.Project,t:^remote.Machine,a:^Args,log:bool) {
     work:=client.own_device_work(p,t)
     if len(work)==0 {return}
-    if log {fmt.println("Other devices (unpushed):")}
+    if log {
+        if !p.remote_checked {fmt.println("Cached device information. Run kai status to refresh it.")}
+        fmt.println("Other devices (unpushed):")
+    }
     count:=0
     for x in work {count+=int(x.commits>0)}
     on:=client.branch_current(&p.workspace)
@@ -827,10 +837,22 @@ devices_print :: proc(p:^client.Project,t:^remote.Machine,a:^Args,log:bool) {
     }
 }
 
+// A confirmed publication must remain visible even when the local step fails.
+@(private)
+published_error :: proc(a:^Args,verb:string,w:^vcs.Workspace,e:vcs.Error,message,branch,revision:string,count:=0) -> int {
+    if .Json not_in a.flags {return fail_said(a,verb,e,message,w)}
+    print_report(struct {
+        error,message,branch,revision,path:string,
+        published,ran:bool,
+        published_commits:int `json:",omitempty"`,
+    }{e==.Locked?"branch_busy":"local_update_failed",message,branch,revision,w.root,true,true,count})
+    return 1
+}
+
 @(private)
 conflict_error :: proc(a:^Args,verb:string,w:^vcs.Workspace,message:string,paths:[]string,applied:bool) -> int {
     if .Json in a.flags {
-        print_report(struct {error,message,workspace:string,ran,applied:bool,conflicts:int,conflict_paths:[]string}{
+        print_report(struct {error,message,path:string,ran,applied:bool,conflicts:int,conflict_paths:[]string}{
             "merge_conflicts",message,w.root,true,applied,len(paths),paths,
         })
     } else {

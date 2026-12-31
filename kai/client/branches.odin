@@ -143,13 +143,13 @@ branch_closed :: proc(w:^vcs.Workspace,t:^remote.Machine,name:string) -> vcs.Err
 // Makes the branch name where the workspace stands and goes onto it with
 // what is not committed yet. One the team shares under that name is made only
 // where the workspace holds all of it.
-branch_new :: proc(p:^Project,t:^remote.Machine,name:string) -> vcs.Error {
+branch_new :: proc(p:^Project,t:^remote.Machine,name:string,diverged:^bool=nil) -> vcs.Error {
     w:=&p.workspace
     if branch_current(w)==BRANCH_DEFAULT {
         if _,linked:=remote.machine_link_of(t,w.repo.id);linked {
             snapshot_said(w,t) or_return
             if local,e:=revision_find(w,BRANCH_DEFAULT);e==.None {
-                base:=main_base(p,t,local,false) or_return
+                base:=main_base(p,t,local,false,diverged) or_return
                 if base!=local {
                     // In-place creation carries existing edits to the branch.
                     // Advancing main must never take those edits with it.
@@ -488,7 +488,7 @@ branch_open :: proc(p:^Project,t:^remote.Machine,name:string) -> vcs.Error {
 // Return the latest safe base for main. The server tip may advance this
 // machine, never discard its unpublished work. Landing requires a live check.
 @(private)
-main_base :: proc(p:^Project,t:^remote.Machine,local:vcs.Revision,required:bool) -> (base:vcs.Revision,error:vcs.Error) {
+main_base :: proc(p:^Project,t:^remote.Machine,local:vcs.Revision,required:bool,diverged:^bool=nil) -> (base:vcs.Revision,error:vcs.Error) {
     base=local
     if _,linked:=remote.machine_link_of(t,p.workspace.repo.id);!linked {return}
     if e:=refresh(p,t);e!=.None {
@@ -505,6 +505,10 @@ main_base :: proc(p:^Project,t:^remote.Machine,local:vcs.Revision,required:bool)
         vcs.graph_extend(&r.graph,r.s,{local,shared}) or_return
         if vcs.graph_is_ancestor(&r.graph,shared,local) {return}
         if !vcs.graph_is_ancestor(&r.graph,local,shared) {
+            if !required {
+                if diverged!=nil {diverged^=true}
+                return local,.None
+            }
             t.why="local and shared main have diverged. Reconcile them before continuing"
             return {},.Target_Changed
         }
@@ -546,6 +550,7 @@ Branch_Opened :: struct {
     branch,path,revision,from:string,
     cloned_bytes,copied_bytes:u64,
     remote_checked,offline:bool,
+    main_diverged,uncommitted_left_in_source:bool,
 }
 
 // A new isolated checkout starts directly at the selected revision. Avoid
@@ -557,9 +562,15 @@ branch_start :: proc(p:^Project,t:^remote.Machine,name,from,folder:string,here:b
     snapshot_said(w,t) or_return
     if here && from=="" {
         ref:=strings.clone(branch_current(w),context.temp_allocator)
-        branch_new(p,t,name) or_return
+        branch_new(p,t,name,&out.main_diverged) or_return
         at:=revision_find(w,name) or_return
-        return {branch=name,path=w.root,revision=revision_text(at),from=ref,remote_checked=p.remote_checked,offline=p.offline},.None
+        out.branch,out.path,out.revision,out.from=name,w.root,revision_text(at),ref
+        out.remote_checked,out.offline=p.remote_checked,p.offline
+        return
+    }
+    if !here {
+        current:=vcs.commit_get(r.s,vcs.repo_working(r),context.temp_allocator) or_return
+        out.uncommitted_left_in_source=!(vcs.commit_empty(r,&current) or_return)
     }
     existing:=vcs.view_branch(&r.view,name)!=nil
     if existing && (here || from!="") {
@@ -572,17 +583,26 @@ branch_start :: proc(p:^Project,t:^remote.Machine,name,from,folder:string,here:b
     if strings.has_suffix(ref,REMOTE_SUFFIX) {refresh(p,t) or_return}
     at:=revision_resolve(p,t,ref) or_return
     if ref==BRANCH_DEFAULT {
-        base:=main_base(p,t,at,false) or_return
+        base:=main_base(p,t,at,false,&out.main_diverged) or_return
         if base!=at {
-            main_advance(p,t,at,base) or_return
+            // An isolated checkout needs only the confirmed revision. A
+            // dirty main must keep its files and parent where they are.
+            if !out.uncommitted_left_in_source || branch_current(w)!=BRANCH_DEFAULT {
+                if e:=main_advance(p,t,at,base);e!=.None {
+                    if here || e!=.Dirty_Workspace {return {},e}
+                    if branch_current(w)==BRANCH_DEFAULT {out.uncommitted_left_in_source=true}
+                }
+            }
             at=base
         }
     }
     if other,shared:=branch_shared(p,t,name);shared && !existing {
         if from!="" || here {t.why="a shared branch already has that name";return {},.Invalid_Argument}
         at,ref=other,fmt.tprintf("%s%s",name,REMOTE_SUFFIX)
+        out.main_diverged=false
     }
-    out={branch=name,from=ref,revision=revision_text(at),remote_checked=p.remote_checked,offline=p.offline}
+    out.branch,out.from,out.revision=name,ref,revision_text(at)
+    out.remote_checked,out.offline=p.remote_checked,p.offline
     if here {
         out.path=w.root
         if ref==branch_current(w) {return out,branch_new_here(p,t,name)}

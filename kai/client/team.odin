@@ -376,6 +376,7 @@ files_ensure :: proc(p:^Project,t:^remote.Machine,revision:vcs.Revision,progress
 
 // What a push or a backup sent.
 Pushed :: struct {
+    published:bool, // the server confirmed the branch, even if local completion failed
     chunks:i64,
     bytes:i64,     // as files hold them
     server:string, // host:port, in the temp allocator
@@ -429,7 +430,15 @@ push :: proc(p:^Project,t:^remote.Machine,options:Push_Options,changed:^[dynamic
         return {},{},.Invalid_Argument
     }
     paused:=vcs.workspace_pause(&p.workspace)
-    defer resume_workspace(&paused,&error)
+    defer {
+        if e:=vcs.workspace_resume(&paused,allow_snapshots=pushed.published);e!=.None {error=e}
+        if error==.Workspace_Changed {t.why=vcs.error_text(error)}
+        if pushed.published && error!=.None {
+            detail:=t.why!=""?t.why:vcs.error_text(error)
+            if error==.Workspace_Changed {detail="the local workspace changed during publication"}
+            t.why=fmt.tprintf("Published %s, but %s. Check kai status and use kai pull on %s to reconcile local changes",name,detail,name)
+        }
+    }
     l:=push_link(p,t,options) or_return
     writer(t,l) or_return
     gone:=options.retry?len(remote.obliterated(t.store,l.repo)):0
@@ -457,23 +466,23 @@ push :: proc(p:^Project,t:^remote.Machine,options:Push_Options,changed:^[dynamic
     revision,closes=push_closed(p,t,options.closing) or_return
     paused=vcs.workspace_pause(w)
     if error=push_send(p,t,&se,l,&refs,name,revision);error!=.None {return {},{},error}
-    vcs.workspace_resume(&paused) or_return
+    pushed=pushed_of(&se)
+    pushed.branch,pushed.published=name,true
+    t.why=""
+    vcs.workspace_resume(&paused,allow_snapshots=true) or_return
     if closes {
         if _,e:=close_as(w,revision);e!=.None {
-            t.why=fmt.tprintf("%s is pushed, and this machine did not record it as committed (%s): kai pull%s does",name,vcs.error_text(e),p.host.hints.pull)
-            return {},{},e
+            t.why=fmt.tprintf("the local commit failed (%s)",vcs.error_text(e))
+            return revision,pushed,e
         }
     }
     if _,_,e:=private_sync(w,t,&se,l.repo,refs.private_overlay,true,changed);e!=.None {
-        if authority.refs_branch(&refs,name)!=revision {
-            t.why=fmt.tprintf("%s was pushed. Private sync stopped: %s",name,t.why!=""?t.why:vcs.error_text(e))
-        }
-        return revision,{},e
+        t.why=fmt.tprintf("private sync stopped: %s",t.why!=""?t.why:vcs.error_text(e))
+        return revision,pushed,e
     }
     paused=vcs.workspace_pause(w)
     heads_settle(r.s,t,&se,l,revision)
-    pushed=pushed_of(&se)
-    pushed.branch=name
+    pushed.chunks,pushed.bytes=sync.atomic_load(&se.progress.chunks),sync.atomic_load(&se.progress.bytes)
     if now,re:=remote.machine_refs(t,l.repo);re==.None && name==vcs.BRANCH_DEFAULT && authority.refs_branch(&refs,name)!=revision {
         gone:=make([dynamic]string,context.temp_allocator)
         #reverse for m in now.moves {

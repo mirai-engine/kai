@@ -27,7 +27,7 @@ USAGE ::
     "kai commit --amend [-m text] | " +
     "kai commit --amend <commit> -m text | " +
     "kai commit --split <commit> <path...> [-m text] | " +
-    "kai branch [<name> [--from <ref>] [--cow | --here | --in <folder> | --close | --remove | --protect | --unprotect]] | " +
+    "kai branch [<name> [--from <ref>] [--here | --in <folder> | --close | --remove | --protect | --unprotect]] | " +
     "kai branch <name> --remote --remove [--force] | " +
     "kai branch <name> --remote --protect|--unprotect | " +
     "kai switch <branch|commit> | " +
@@ -84,10 +84,10 @@ USAGE_ADMIN ::
     "kai serve [options] [--store S]"
 
 @(private)
-Flag :: enum u8 {Reset,Stat,Ops,Pushed,Amend,Ours,Theirs,Mark,All,Retry,Release,Force,Remove,Ignored,Including_Tip,Drop_Unused,Close,Protect,Unprotect,Read_Only,Once,Json,Cow,Here,Public,Wip,Backups,Remote,Web,No_Browser,Open,Merged,Closed,Submit,Approve,Request_Changes,Comment}
+Flag :: enum u8 {Reset,Stat,Ops,Pushed,Amend,Ours,Theirs,Mark,All,Retry,Release,Force,Remove,Ignored,Including_Tip,Drop_Unused,Close,Protect,Unprotect,Read_Only,Once,Json,Here,Public,Wip,Backups,Remote,Web,No_Browser,Open,Merged,Closed,Submit,Approve,Request_Changes,Comment}
 
 @(private)
-FLAGS :: [Flag]string{.Reset="--reset",.Stat="--stat",.Ops="--ops",.Pushed="--pushed",.Amend="--amend",.Ours="--ours",.Theirs="--theirs",.Mark="--mark",.All="--all",.Retry="--retry",.Release="--release",.Force="--force",.Remove="--remove",.Ignored="--ignored",.Including_Tip="--including-tip",.Drop_Unused="--drop-unused",.Close="--close",.Protect="--protect",.Unprotect="--unprotect",.Read_Only="--read-only",.Once="--once",.Json="--json",.Cow="--cow",.Here="--here",.Public="--public",.Wip="--wip",.Backups="--backups",.Remote="--remote",.Web="--web",.No_Browser="--no-browser",.Open="--open",.Merged="--merged",.Closed="--closed",.Submit="--submit",.Approve="--approve",.Request_Changes="--request-changes",.Comment="--comment"}
+FLAGS :: [Flag]string{.Reset="--reset",.Stat="--stat",.Ops="--ops",.Pushed="--pushed",.Amend="--amend",.Ours="--ours",.Theirs="--theirs",.Mark="--mark",.All="--all",.Retry="--retry",.Release="--release",.Force="--force",.Remove="--remove",.Ignored="--ignored",.Including_Tip="--including-tip",.Drop_Unused="--drop-unused",.Close="--close",.Protect="--protect",.Unprotect="--unprotect",.Read_Only="--read-only",.Once="--once",.Json="--json",.Here="--here",.Public="--public",.Wip="--wip",.Backups="--backups",.Remote="--remote",.Web="--web",.No_Browser="--no-browser",.Open="--open",.Merged="--merged",.Closed="--closed",.Submit="--submit",.Approve="--approve",.Request_Changes="--request-changes",.Comment="--comment"}
 
 // What the commands take, besides --store and their positionals.
 @(private)
@@ -114,7 +114,7 @@ OPTIONS :: [?][2]string{
     {"init","--project --reset"},{"status","--project --ignored --json"},{"diff","--project --stat --json"},{"log","--project -n --ops --pushed --backups --json"},
     {"commit","--project -m --amend --split --json"},{"switch","--project"},{"merge","--project --json"},{"land","--project --expect-target --expect-source -m --json"},{"revert","--project --json"},{"drop","--project"},{"restore","--project"},
     {"undo","--project --to"},{"redo","--project"},{"resolve","--project --ours --theirs --pick --mark --all"},
-    {"branch","--project --from --here --cow --in --close --remote --remove --force --protect --unprotect --json"},{"only","--project --all --drop-unused"},
+    {"branch","--project --from --here --in --close --remote --remove --force --protect --unprotect --json"},{"only","--project --all --drop-unused"},
     {"clean","--project --cache-max --remote --json"},{"push","--project -m --team --wip --public --retry --json"},{"clone","--only --token"},{"pull","--project --wip --json"},{"lock","--project --release --force"},
     {"signup","--server --operator --handle --name --device"},
     {"login","--server --no-browser --web --json --device"},{"approve",""},{"join","--server --handle --name --device"},{"whoami",""},{"repos","--json"},
@@ -381,7 +381,7 @@ args_refuse :: proc(verb:string,a:^Args) -> int {
         ways:=sides+int(.Mark in f)+int(len(a.picks)>0)
         if .All in f {fits=n==0 && sides==1 && ways==1} else {fits=n<=1 && ways<=1 && (n==1 || ways==0)}
     case "branch":
-        fits=n<=1 && card(f&{.Cow,.Here,.Remove,.Close,.Protect,.Unprotect})+int(a.within!="")<=n
+        fits=n<=1 && card(f&{.Here,.Remove,.Close,.Protect,.Unprotect})+int(a.within!="")<=n
         if a.from!="" {fits&&=n==1 && f&{.Remove,.Close,.Protect,.Unprotect}=={}}
         fits&&=!strings.contains_rune(sub,'@')
         if .Remote in f {fits&&=card(f&{.Remove,.Protect,.Unprotect})==1}

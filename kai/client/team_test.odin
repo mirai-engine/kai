@@ -2335,3 +2335,75 @@ blocked_network_does_not_hold_workspace :: proc(t:^testing.T) {
     thread.destroy(sender)
     testing.expect_value(t,sending.error,vcs.Error.None)
 }
+
+// Stop the actual server while the client is fetching the retry base or
+// publishing. A second local command edits and snapshots the same folder.
+@(test)
+push_workspace_races :: proc(t:^testing.T) {
+    context.allocator=runtime.heap_allocator()
+    folder:=base.test_folder(t,"kai-push-race")
+    sv:hub.Server
+    pauses:hub.Pauses
+    if !server_open(t,&sv,folder,pauses=&pauses) {return}
+    defer hub.server_stop(&sv)
+    a,b:Solo
+    if !solo_open(t,&a,"kai-pushing") {return}
+    defer solo_close(&a)
+    if !testing.expect_value(t,test_account(&a.m,test_server(&sv),"ana","Ana","macpro"),vcs.Error.None) {return}
+    if _,_,e:=push(&a.p,&a.m,{},nil);!testing.expect_value(t,e,vcs.Error.None) {return}
+    if !personal_copy(t,&a,&b,"desktop") {return}
+    defer solo_close(&b)
+    write(t,a.root,"remote","from mac")
+    initial,_,e:=push(&a.p,&a.m,{closing="remote"},nil)
+    if !testing.expect_value(t,e,vcs.Error.None) {return}
+    Sending :: struct {x:^Solo,retry:bool,revision:vcs.Revision,pushed:Pushed,error:vcs.Error,why:string}
+    for point,i in ([3]hub.Pause_Point{.Read_Serve,.Ref_Write,.Ref_Write}) {
+        write(t,b.root,"draft",fmt.tprintf("before %d",i))
+        sending:=Sending{x=&b,retry=i==0}
+        hub.pause_arm(&pauses,point)
+        sender:=thread.create_and_start_with_poly_data(&sending,proc(s:^Sending) {
+            defer vcs.thread_end()
+            s.revision,s.pushed,s.error=push(&s.x.p,&s.x.m,{closing="publish",retry=s.retry},nil)
+            s.why=strings.clone(s.x.m.why)
+        })
+        reached:=hub.pause_reached(&pauses,point)
+        reader:Project
+        if testing.expectf(t,reached,"paused at %v",point) && testing.expect_value(t,project_open(&reader,b.root,&b.s),vcs.Error.None) {
+            write(t,b.root,"draft",fmt.tprintf("edited during push %d",i))
+            _,se:=vcs.workspace_status(&reader.workspace,context.temp_allocator)
+            testing.expect_value(t,se,vcs.Error.None)
+            if i==2 {testing.expect_value(t,vcs.branch_new(&reader.workspace.repo,"side"),vcs.Error.None)}
+            project_close(&reader)
+        }
+        hub.pause_release(&pauses,point)
+        thread.join(sender)
+        thread.destroy(sender)
+        defer delete(sending.why)
+        testing.expect_value(t,refresh(&a.p,&a.m),vcs.Error.None)
+        shared,_:=branch_shared(&a.p,&a.m,"main")
+        testing.expect_value(t,read_text(b.root,"draft"),fmt.tprintf("edited during push %d",i))
+        switch i {
+        case 0:
+            testing.expectf(t,sending.error==.Workspace_Changed && !sending.pushed.published && strings.contains(sending.why,"local workspace changed"),"%v %s",sending.error,sending.why)
+            testing.expect_value(t,shared,initial)
+            project_close(&b.p)
+            if !testing.expect_value(t,project_open(&b.p,b.root,&b.s),vcs.Error.None) {return}
+            if _,pe:=pull(&b.p,&b.m,"",nil);!testing.expect_value(t,pe,vcs.Error.None) {return}
+        case 1:
+            testing.expectf(t,sending.error==.None && sending.pushed.published,"%v %s",sending.error,sending.why)
+            testing.expect_value(t,shared,sending.revision)
+            testing.expect_value(t,solo_stands(&b,"main"),shared)
+            st,se:=vcs.workspace_status(&b.p.workspace,context.temp_allocator)
+            testing.expect_value(t,se,vcs.Error.None)
+            c,_:=vcs.commit_get(&b.s,st.revision,context.temp_allocator)
+            sent,_:=vcs.commit_get(&b.s,shared,context.temp_allocator)
+            testing.expect(t,len(c.parents)==1 && c.parents[0]==shared && c.tree!=sent.tree)
+        case 2:
+            testing.expectf(t,sending.error==.Workspace_Changed && sending.pushed.published && strings.contains(sending.why,"kai pull"),"%v %s",sending.error,sending.why)
+            testing.expect_value(t,shared,sending.revision)
+            project_close(&b.p)
+            if !testing.expect_value(t,project_open(&b.p,b.root,&b.s),vcs.Error.None) {return}
+            testing.expect_value(t,branch_current(&b.p.workspace),"side")
+        }
+    }
+}

@@ -16,7 +16,8 @@ Land_Options :: struct {
 Land_Result :: struct {
     source,target,source_revision,target_revision,revision,commit:string,
     path,cleanup,shared_cleanup:string,
-    removed,protected,published:bool,
+    removed,protected,published,already:bool,
+    published_commits:int,
     conflicts:int,
     conflict_paths:[]string,
 }
@@ -57,7 +58,9 @@ land :: proc(p:^Project,t:^remote.Machine,name:string,options:=Land_Options{}) -
         t.why=fmt.tprintf("the verified source %s changed. Verify its current revision again",name)
         return result,.Target_Changed
     }
-    result.path,_=vcs.branch_folder(r,name)
+    source_workspace:=vcs.view_branch_workspace(&r.view,name)
+    source_open:bool
+    if source_workspace!={} {result.path,source_open=vcs.workspace_folder(r.s,r.id,source_workspace)}
     files_ensure(p,t,base) or_return
     files_ensure(p,t,source) or_return
     for ancestor in merge_bases(r,{base,source}) {files_ensure(p,t,ancestor) or_return}
@@ -69,22 +72,33 @@ land :: proc(p:^Project,t:^remote.Machine,name:string,options:=Land_Options{}) -
         t.why=fmt.tprintf("resolve the conflicts on %s before landing. %s is unchanged",name,result.target)
         return result,.Merge_Conflicts
     }
-    message:=options.message
-    if message=="" {message=fmt.tprintf("Land %s",name)}
-    now:=time.now()._nsec
-    next:=vcs.Commit{id=vcs.random_id(vcs.Commit_Id),parents={base},tree=tree,description=message,created=now,written=now,author=r.identity.key}
-    tip:=vcs.commit_put(r.s,&next,&r.identity) or_return
+    parent:=vcs.commit_get(r.s,base,context.temp_allocator) or_return
+    tip:=base
+    result.already=tree==parent.tree
+    if !result.already {
+        message:=options.message
+        if message=="" {message=fmt.tprintf("Land %s",name)}
+        now:=time.now()._nsec
+        next:=vcs.Commit{id=vcs.random_id(vcs.Commit_Id),parents={base},tree=tree,description=message,created=now,written=now,author=r.identity.key}
+        tip=vcs.commit_put(r.s,&next,&r.identity) or_return
+        result.commit=commit_text(next.id)
+    }
     if result.target==BRANCH_DEFAULT {
         if l,linked:=remote.machine_link_of(t,r.id);linked {
-            if why:=push_refused(p);why!="" {t.why=why;return result,.Invalid_Argument}
             refs:=remote.machine_refs(t,l.repo) or_return
             held:=authority.refs_branch(&refs,BRANCH_DEFAULT)
             if held!={} && !reaches(r.s,{base},held) {return result,.Target_Changed}
-            if (remote.machine_repo(t,l.repo) or_return).visibility==.Public {
-                secrets_refuse(r.s,&r.graph,t,"the landing",{held},tip,tip) or_return
+            count:=0
+            if !result.already {
+                if why:=push_refused(p);why!="" {t.why=why;return result,.Invalid_Argument}
+                if (remote.machine_repo(t,l.repo) or_return).visibility==.Public {
+                    secrets_refuse(r.s,&r.graph,t,"the landing",{held},tip,tip) or_return
+                }
+                if r.fits!=nil {r.fits(r,tree) or_return}
+                vcs.graph_extend(&r.graph,r.s,{tip}) or_return
+                count=exclusive_count(&r.graph,tip,held) or_return
             }
-            if r.fits!=nil {r.fits(r,tree) or_return}
-            if e:=publish_land(p,t,l,&refs,tip,source,&result);e!=.None {
+            if e:=publish_land(p,t,l,&refs,tip,source,&result,count);e!=.None {
                 if e==.Unreachable {t.why="offline: your local branch is preserved. Check main after reconnecting before retrying"}
                 return result,e
             }
@@ -97,9 +111,13 @@ land :: proc(p:^Project,t:^remote.Machine,name:string,options:=Land_Options{}) -
         return result,e
     }
     t.why=""
-    result.revision,result.commit=revision_text(tip),commit_text(next.id)
-    if result.path!="" {
-        finish_folder(p,&result,source,tip)
+    result.revision=revision_text(tip)
+    if source_workspace!={} {
+        if source_open {
+            finish_folder(p,&result,source,tip,source_workspace)
+        } else {
+            finish_missing(p,&result,source,source_workspace)
+        }
     }
     result.removed=vcs.view_branch(&r.view,name)==nil
     return
@@ -117,17 +135,26 @@ conflict_paths :: proc(s:^store.Store,tree:store.Hash) -> (paths:[]string,error:
 // publish uses the server's conditional branch move. A competing publication
 // never triggers an automatic pull or a retry with a different parent.
 @(private)
-publish_land :: proc(p:^Project,t:^remote.Machine,l:remote.Link,refs:^authority.Refs,tip,source:vcs.Revision,result:^Land_Result) -> (error:vcs.Error) {
+publish_land :: proc(p:^Project,t:^remote.Machine,l:remote.Link,refs:^authority.Refs,tip,source:vcs.Revision,result:^Land_Result,count:int) -> (error:vcs.Error) {
+    if result.already {
+        if authority.refs_branch(refs,result.source)=={} {return}
+        if authority.refs_branch(refs,BRANCH_DEFAULT)!=tip {
+            result.shared_cleanup="preserved: local main has not been published"
+            return
+        }
+    }
     paused:=vcs.workspace_pause(&p.workspace)
     defer resume_workspace(&paused,&error)
     se:remote.Session
     repo_connect(t,l,&se,within=BACKUP_WAIT) or_return
     defer remote.session_close(&se)
-    if e:=push_send(p,t,&se,l,refs,BRANCH_DEFAULT,tip);e!=.None {
-        if e==.Stale {return .Target_Changed}
-        return e
+    if !result.already {
+        if e:=push_send(p,t,&se,l,refs,BRANCH_DEFAULT,tip);e!=.None {
+            if e==.Stale {return .Target_Changed}
+            return e
+        }
+        result.published,result.published_commits,result.revision=true,count,revision_text(tip)
     }
-    result.published=true
     // A squash has no ancestry edge to the original source. Retire only
     // that exact revision, never a newer publication or a protected branch.
     for b in refs.branches {
@@ -144,10 +171,31 @@ publish_land :: proc(p:^Project,t:^remote.Machine,l:remote.Link,refs:^authority.
     return
 }
 
+// A deleted managed folder has no lock to take. Recheck its identity,
+// absence and the committed tip in one repository turn. Keep any edits
+// previously captured by a snapshot, even though the files are gone.
+@(private)
+finish_missing :: proc(p:^Project,result:^Land_Result,source:vcs.Revision,id:vcs.Workspace_Id) {
+    w:=&p.workspace
+    r:=&w.repo
+    name:=result.source
+    result.cleanup="preserved: workspace busy or changed"
+    if result.protected || result.path!=folder_real(cow_workspace_path(r.s,w.root,r.id,name,p.host)) {return}
+    if vcs.repo_enter(r)!=.None {return}
+    defer vcs.repo_leave(r)
+    b:=vcs.view_branch(&r.view,name)
+    if b==nil || b.protected || vcs.view_branch_workspace(&r.view,name)!=id {return}
+    if at,e:=vcs.branch_stands(r,b);e!=.None || at!=source {return}
+    if folder,open:=vcs.workspace_folder(r.s,r.id,id);open || folder!=result.path {return}
+    if _,e:=os.lstat(result.path,context.temp_allocator);e!=.Not_Exist {return}
+    if kept,e:=vcs.workspace_closed(r,id,result.path,missing=true);e!=.None || kept!={} {return}
+    if vcs.branch_advance(r,name,source,{})==.None {result.cleanup="folder already gone; branch removed"}
+}
+
 // A folder can be open without a writer. Acquire its actual lock and inspect
 // the files before closing it. Never recursively delete a checkout.
 @(private)
-finish_folder :: proc(p:^Project,result:^Land_Result,source,tip:vcs.Revision) {
+finish_folder :: proc(p:^Project,result:^Land_Result,source,tip:vcs.Revision,id:vcs.Workspace_Id) {
     w:=&p.workspace
     r:=&w.repo
     folder,name:=result.path,result.source
@@ -158,7 +206,7 @@ finish_folder :: proc(p:^Project,result:^Land_Result,source,tip:vcs.Revision) {
     if project_open(other,folder,r.s,p.host)!=.None {return}
     defer project_close(other)
     ow:=&other.workspace
-    if ow.repo.id!=r.id || branch_current(ow)!=name || ow.closing {return}
+    if ow.repo.id!=r.id || ow.repo.workspace!=id || branch_current(ow)!=name || ow.closing {return}
     b:=vcs.view_branch(&ow.repo.view,name)
     if b==nil || b.protected!=result.protected {return}
     if at,e:=vcs.branch_stands(&ow.repo,b);e!=.None || at!=source {return}
