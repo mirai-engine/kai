@@ -122,6 +122,9 @@ for `branch_busy`, `branch_changed`, `dirty_branch`, `merge_conflicts`, `target_
 Conflicts include `conflicts` and `conflict_paths`. A regular `merge` leaves
 conflicts in the working copy for `kai resolve`.
 
+In a project of [Nexus Lang](docs/NEXUS.md), a commit carries the code `nxc` keeps in `.kai/nx`, and
+two branches that changed different declarations of a module merge without a conflict.
+
 ## Connect a device
 
 ```sh

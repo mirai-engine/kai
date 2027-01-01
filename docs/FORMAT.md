@@ -98,7 +98,7 @@ bytes that break a rule are `Corrupt`.
 
   | Type | Object |
   | --- | --- |
-  | `NXAS` | The code of a Nexus change: a folder with a folder for each module. A commit has one. |
+  | `NXAS` | The code of a Nexus change: a folder with a folder for each module. A commit has one, its parents' when it says none ([NEXUS.md](NEXUS.md)). |
   | `KWIP` | The bytes `kai-1/wip` and a line feed: the commit is a working copy nobody committed. |
 
 ## Keys of derived data
