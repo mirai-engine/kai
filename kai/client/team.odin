@@ -313,6 +313,7 @@ shared_find :: proc(t:^remote.Machine,l:remote.Link,name:string) -> (target:vcs.
 files_merging :: proc(p:^Project,t:^remote.Machine,se:^remote.Session,l:remote.Link,target:vcs.Revision) -> vcs.Error {
     w:=&p.workspace
     working:=vcs.repo_working(&w.repo)
+    files_bring(t,se,w,l,working,{working}) or_return // its Nexus code, which a pull of an older Kai left there
     files_bring(t,se,w,l,target,{working}) or_return
     for base in merge_bases(&w.repo,{working,target}) {files_bring(t,se,w,l,base,{working,target}) or_return}
     return .None
@@ -335,15 +336,16 @@ merge_bases :: proc(r:^vcs.Repo,parents:[]vcs.Revision) -> []vcs.Revision {
     return out[:]
 }
 
-// Brings the files of revision a checkout of w writes, those of a partial one
-// at past too.
+// Brings the files and the Nexus code of revision a checkout of w writes, the
+// files of a partial one at past too.
 @(private)
 files_bring :: proc(t:^remote.Machine,se:^remote.Session,w:^vcs.Workspace,l:remote.Link,revision:vcs.Revision,held:[]vcs.Revision,past:[]string=nil) -> vcs.Error {
     own:=l.local==w.repo.id
     if own {gone_take(t,w,l) or_return}
     only:=own?w.state.only[:]:nil
     if len(only)>0 && len(past)>0 {only=slice.concatenate([][]string{only,past},context.temp_allocator)}
-    e:=remote.fetch_files(se,w.repo.s,l.repo,revision,held,only)
+    codes:=own?vcs.codes_read(&w.repo.graph,w.repo.s,revision):nil
+    e:=remote.fetch_files(se,w.repo.s,l.repo,revision,held,only,codes)
     if e!=.None {t.why=strings.clone(remote.session_why(se,e),context.temp_allocator)}
     return e
 }
@@ -357,7 +359,7 @@ files_ensure :: proc(p:^Project,t:^remote.Machine,revision:vcs.Revision,progress
     s:=p.workspace.repo.s
     l,linked:=remote.machine_link_of(t,p.workspace.repo.id)
     if linked {gone_take(t,&p.workspace,l) or_return}
-    lacking,e:=remote.files_lacking(s,revision,nil,p.workspace.state.only[:],p.workspace.obliterated)
+    lacking,e:=remote.files_lacking(s,revision,nil,p.workspace.state.only[:],p.workspace.obliterated,vcs.codes_read(&p.workspace.repo.graph,s,revision))
     if e!=.Missing && e!=.None {return e}
     if e==.None && len(lacking)==0 {return .None}
     if !linked {
@@ -500,15 +502,15 @@ push :: proc(p:^Project,t:^remote.Machine,options:Push_Options,changed:^[dynamic
 push_conflicts :: proc(p:^Project,t:^remote.Machine,after:string) -> vcs.Error {
     w:=&p.workspace
     c:=vcs.commit_get(w.repo.s,vcs.repo_working(&w.repo),context.temp_allocator) or_return
-    totals:=vcs.tree_totals(w.repo.s,c.tree) or_return
-    if totals.conflicts==0 {return .None}
+    conflicts:=vcs.commit_conflicts(&w.repo,&c) or_return
+    if conflicts==0 {return .None}
     NAMED :: 3
     names:=make([dynamic]string,context.temp_allocator)
-    for m in w.state.conflicts {
+    for path in workspace_conflicts(w) {
         if len(names)==NAMED {append(&names,"...");break}
-        append(&names,m.path)
+        append(&names,path)
     }
-    t.why=fmt.tprintf("%s%d %s in conflict (%s): resolve %s with kai resolve%s, then push again. Your changes stay as they were",after,totals.conflicts,totals.conflicts==1?"file is":"files are",strings.join(names[:],", ",context.temp_allocator),totals.conflicts==1?"it":"them",p.host.hints.resolve)
+    t.why=fmt.tprintf("%s%s in conflict (%s): resolve %s with kai resolve%s, then push again. Your changes stay as they were",after,conflicts_are(w,int(conflicts)),strings.join(names[:],", ",context.temp_allocator),conflicts==1?"it":"them",p.host.hints.resolve)
     return .Invalid_Argument
 }
 
@@ -599,15 +601,16 @@ push_closed :: proc(p:^Project,t:^remote.Machine,closing:string) -> (revision:vc
     c:=vcs.commit_get(w.repo.s,working,context.temp_allocator) or_return
     diffs:=make([dynamic]vcs.Diff,context.temp_allocator)
     diff(w,working,&diffs) or_return
+    coded:=vcs.commit_code_changed(&w.repo,&c) or_return
     switch {
     // A message about a private rotation must not create an empty public
     // commit or disclose its description.
-    case len(diffs)==0 && c.description=="" && len(c.parents)==1 && os.exists(path_join(w.root,vcs.PRIVATE_FILE)):
+    case len(diffs)==0 && !coded && c.description=="" && len(c.parents)==1 && os.exists(path_join(w.root,vcs.PRIVATE_FILE)):
         return c.parents[0],false,.None
     case closing!="":
         revision=vcs.commit_close(&w.repo,closing) or_return
         return revision,true,.None
-    case len(diffs)>0 || c.description!="" || len(c.parents)>1: return working,true,.None
+    case len(diffs)>0 || coded || c.description!="" || len(c.parents)>1: return working,true,.None
     case len(c.parents)==0:
         t.why="the project has nothing to push yet: change a file first"
         return {},false,.Invalid_Argument
@@ -624,7 +627,7 @@ close_as :: proc(w:^vcs.Workspace,closed:vcs.Revision) -> (revision:vcs.Revision
     r:=&w.repo
     c:=vcs.commit_get(r.s,closed,context.temp_allocator) or_return
     // Said first: cut between the two, the files still hold what the working commit does.
-    vcs.workspace_from(w,c.tree) or_return
+    vcs.workspace_from(w,c.tree,vcs.commit_code_of(r,&c) or_return) or_return
     vcs.commit_new(r,{vcs.repo_working(r)},closing=c.description,closed=closed) or_return
     report:=snapshot(w) or_return
     return report.revision,.None
@@ -681,7 +684,7 @@ commit :: proc(p:^Project,t:^remote.Machine,closing:string,paths:[]string,change
     c:=vcs.commit_get(w.repo.s,working,context.temp_allocator) or_return
     diffs:=make([dynamic]vcs.Diff,context.temp_allocator)
     diff(w,working,&diffs) or_return
-    if len(diffs)==0 && c.description=="" && closing=="" && len(c.parents)<=1 {
+    if len(diffs)==0 && c.description=="" && closing=="" && len(c.parents)<=1 && !(vcs.commit_code_changed(&w.repo,&c) or_return) {
         t.why="you have no changes: change a file or give a description, then commit"
         return {},.Invalid_Argument
     }
@@ -735,7 +738,7 @@ amend :: proc(p:^Project,t:^remote.Machine,description:string) -> (amended:vcs.R
     why:=""
     switch {
     case len(working.parents)>1 || working.description!="": why="your changes have a description or a merge of their own: kai commit makes them a commit"
-    case len(w.state.conflicts)>0: why="files are in conflict: kai resolve settles them first"
+    case in_conflict(w): why="files are in conflict: kai resolve settles them first"
     case len(working.parents)==0: why="there is no commit yet: kai commit makes the first"
     case empty && description=="": why="you have no changes to add to the last commit, and gave no description with -m"
     }
@@ -816,7 +819,7 @@ drop :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]string,a
     line,_,_:=strings.partition(c.description,"\n")
     said=fmt.tprintf("Dropped commit %s%s: kai undo brings it back.",text,line!=""?fmt.tprintf(" (%s)",line):"")
     backup_abandoned(w,t,previous) or_return
-    if n:=len(w.state.conflicts);n>0 {said=fmt.tprintf("%s Your changes conflict without it in %d %s: kai resolve lists and settles what does.",said,n,n==1?"file":"files")}
+    if n:=len(w.state.conflicts)+w.code_conflicts;n>0 {said=fmt.tprintf("%s Your changes conflict without it in %s: kai resolve lists and settles what does.",said,conflicts_count(w,n))}
     return said,files_changed(w,before,changed,allocator)
 }
 
@@ -1135,6 +1138,11 @@ project_sync_state :: proc(s:^store.Store,t:^remote.Machine,root:string,allocato
     c,ce:=vcs.commit_get(s,working,context.temp_allocator)
     if ce==.None {
         if totals,te:=vcs.tree_totals(s,c.tree);te==.None {state.size,state.conflicts=i64(totals.size),totals.conflicts}
+        held:=make([dynamic]vcs.Code_Conflict,context.temp_allocator)
+        for a in c.attachments {
+            if a.type==vcs.ATTACHED_NEXUS_CODE {_=vcs.code_conflicts(s,a.object,&held)}
+        }
+        state.conflicts+=u32(len(held))
     }
     if t==nil {return}
     l,linked:=remote.machine_link_of(t,repo)
@@ -1155,7 +1163,7 @@ project_sync_state :: proc(s:^store.Store,t:^remote.Machine,root:string,allocato
         // holds its files alone and says nothing more: a push shares nothing.
         for o in ours {ahead||=o!=target}
         if ahead && state.conflicts==0 {
-            if m,me:=vcs.commit_get(s,target,context.temp_allocator);me==.None && m.tree==c.tree {
+            if m,me:=vcs.commit_get(s,target,context.temp_allocator);me==.None && m.tree==c.tree && code_as(&g,s,working,target) {
                 said,se:=described_over(&g,s,ours,target)
                 ahead=said || se!=.None
             }
@@ -1166,18 +1174,33 @@ project_sync_state :: proc(s:^store.Store,t:^remote.Machine,root:string,allocato
     _=vcs.graph_extend(&g,s,{target}) // one whose history is not here holds nothing this machine can tell
     for o in ours {ahead||=!vcs.graph_is_ancestor(&g,o,target)}
     state.sync=ahead?.Diverged:.Behind
-    lacking,le:=remote.files_lacking(s,target,{working},vcs.workspace_only_of(root),remote.obliterated(s,l.repo))
+    lacking,le:=remote.files_lacking(s,target,{working},vcs.workspace_only_of(root),remote.obliterated(s,l.repo),vcs.codes_read(&g,s,target))
     state.main_here=le==.None && len(lacking)==0
     return
 }
 
+// Whether two commits have the same Nexus code.
+@(private)
+code_as :: proc(g:^vcs.Graph_Index,s:^store.Store,a,b:vcs.Revision) -> bool {
+    return slice.equal(vcs.codes_read(g,s,a),vcs.codes_read(g,s,b))
+}
+
 // What of a working copy is this machine's: the working commit when it
-// changed a file of its one parent, has a description or merges, else its
+// changed a file or the Nexus code of its one parent, has a description or merges, else its
 // parent. Read without a repository, so a merge counts as changed.
 @(private)
 working_ours :: proc(s:^store.Store,working:vcs.Revision,c:^vcs.Commit) -> []vcs.Revision {
     if c.description=="" && len(c.parents)==1 {
-        if parent,e:=vcs.commit_get(s,c.parents[0],context.temp_allocator);e==.None && parent.tree==c.tree {return c.parents}
+        if parent,e:=vcs.commit_get(s,c.parents[0],context.temp_allocator);e==.None && parent.tree==c.tree {
+            // One that says nothing of its code has that of its parent.
+            code:=vcs.commit_code(c)
+            same:=code=={} || code==vcs.commit_code(&parent)
+            if !same {
+                g:=graph_of(s,{working})
+                same=code_as(&g,s,working,c.parents[0])
+            }
+            if same {return c.parents}
+        }
     }
     ours:=make([]vcs.Revision,1,context.temp_allocator)
     ours[0]=working
@@ -1253,13 +1276,13 @@ integrate :: proc(p:^Project,t:^remote.Machine,target:vcs.Revision,name:string,c
         if revision,e:=close_as(w,target);e!=.Stale {return {revision=revision},e}
     }
     if vcs.graph_is_ancestor(&r.graph,target,working) {return {revision=working,up_to_date=true},.None}
-    if lacking,le:=remote.files_lacking(r.s,target,{working},w.state.only[:],w.obliterated);le!=.None || len(lacking)>0 {
+    if lacking,le:=remote.files_lacking(r.s,target,{working},w.state.only[:],w.obliterated,vcs.codes_read(&r.graph,r.s,target));le!=.None || len(lacking)>0 {
         t.why=fmt.tprintf("the files of %s are not here yet: a pull brings them once the server answers",name)
         return {},.Missing
     }
     ours:=[]vcs.Revision{working}
     if c.description=="" {
-        if tree,e:=vcs.parents_tree(r,c.parents);e==.None && tree==c.tree {ours=c.parents}
+        if tree,e:=vcs.parents_tree(r,c.parents);e==.None && tree==c.tree && !(vcs.commit_code_changed(r,&c) or_return) {ours=c.parents}
     }
     parents:=make([dynamic]vcs.Revision,context.temp_allocator)
     // The branch stands at the first parent: at target once that holds what it stood at.
@@ -1277,15 +1300,15 @@ integrate :: proc(p:^Project,t:^remote.Machine,target:vcs.Revision,name:string,c
     if len(parents)>1 {
         shared:=vcs.commit_get(r.s,target,context.temp_allocator) or_return
         merged:=vcs.parents_tree(r,parents[:]) or_return
-        if merged==shared.tree && !(described_over(&r.graph,r.s,parents[:],target) or_return) {
+        same:=(vcs.parents_code(r,parents[:]) or_return)==(vcs.repo_code(r,target) or_return)
+        if merged==shared.tree && same && !(described_over(&r.graph,r.s,parents[:],target) or_return) {
             parents[0]=target
             resize(&parents,1)
         }
     }
     result.revision=working_new(w,parents[:],"",changed) or_return
     made:=vcs.commit_get(r.s,result.revision,context.temp_allocator) or_return
-    totals:=vcs.tree_totals(r.s,made.tree) or_return
-    result.conflicts=totals.conflicts
+    result.conflicts=vcs.commit_conflicts(r,&made) or_return
     return
 }
 

@@ -38,7 +38,7 @@ USAGE ::
     "kai drop <commit> | " +
     "kai undo [N] [--to operation] | " +
     "kai redo [N] | " +
-    "kai resolve [file] [--ours|--theirs|--pick field...|--mark] | " +
+    "kai resolve [file|nx:declaration] [--ours|--theirs|--pick field...|--mark] | " +
     "kai resolve --all --ours|--theirs | " +
     "kai pull [branch|device] [--wip [device]] [--json] | " +
     "kai push [-m text] [--wip] [--public] [--team <team>] [--retry] [--json] | " +

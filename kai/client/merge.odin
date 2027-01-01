@@ -93,7 +93,8 @@ revert :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]string
     files_ensure(p,t,target,progress,cancel) or_return
     for parent in c.parents {files_ensure(p,t,parent,progress,cancel) or_return}
     before:=vcs.parents_tree(r,on) or_return
-    if (vcs.tree_without(r,before,target) or_return)==before {
+    coded:=vcs.parents_code(r,on) or_return
+    if (vcs.tree_without(r,before,target) or_return)==before && (vcs.code_without(r,coded,target) or_return)==coded {
         taken.already,taken.left=true,""
         return
     }
@@ -108,7 +109,7 @@ revert :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]string
 @(private="file")
 take_onto :: proc(p:^Project,t:^remote.Machine,taken:^Taken) -> (on:[]vcs.Revision,error:vcs.Error) {
     w:=&p.workspace
-    if len(w.state.conflicts)>0 {
+    if in_conflict(w) {
         t.why="files are in conflict: kai resolve settles them, then kai commit"
         return nil,.Invalid_Argument
     }
@@ -131,8 +132,7 @@ take :: proc(p:^Project,t:^remote.Machine,taken:^Taken,parents:[]vcs.Revision,de
         taken.commit=c.parents[0]
         return .None
     }
-    totals:=vcs.tree_totals(w.repo.s,c.tree) or_return
-    taken.conflicts=totals.conflicts
+    taken.conflicts=vcs.commit_conflicts(&w.repo,&c) or_return
     return .None
 }
 
@@ -144,7 +144,7 @@ taken_text :: proc(p:^Project,taken:Taken) -> string {
     b:=strings.builder_make(context.temp_allocator)
     c,_:=vcs.commit_get(s,taken.commit,context.temp_allocator)
     switch {
-    case taken.conflicts>0: fmt.sbprintf(&b,"%s %s %s %s: %d %s in conflict. kai resolve lists and settles what is, and kai commit ends the %s.",taken.revert?"Reverting":"Merging",taken.from,taken.revert?"in":"into",onto,taken.conflicts,taken.conflicts==1?"file is":"files are",taken.revert?"revert":"merge")
+    case taken.conflicts>0: fmt.sbprintf(&b,"%s %s %s %s: %s in conflict. kai resolve lists and settles what is, and kai commit ends the %s.",taken.revert?"Reverting":"Merging",taken.from,taken.revert?"in":"into",onto,conflicts_are(&p.workspace,int(taken.conflicts)),taken.revert?"revert":"merge")
     case taken.revert: fmt.sbprintf(&b,"Reverted %s in %s, as commit %s.",taken.from,onto,commit_text(c.id))
     case taken.forward: fmt.sbprintf(&b,"%s moved forward to %s, at %s.",onto,taken.from,commit_text(c.id))
     case: fmt.sbprintf(&b,"Merged %s into %s, as commit %s.",taken.from,onto,commit_text(c.id))

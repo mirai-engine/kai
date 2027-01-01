@@ -1028,7 +1028,7 @@ what_a_nexus_change_attaches_stays_whole :: proc(t:^testing.T) {
 
 // Work whose only change is the code of a Nexus change is taken all the same,
 // and a commit never has two codes: the one of the side that changed it stays,
-// and one each side changed apart is said, with nothing written.
+// and a declaration each side changed apart is a conflict in it.
 @(test)
 the_code_of_a_nexus_change_is_taken_once :: proc(t:^testing.T) {
     f,opened:=fixture(t,"kai-nexus-take")
@@ -1039,11 +1039,7 @@ the_code_of_a_nexus_change_is_taken_once :: proc(t:^testing.T) {
     defer workspace_close(&w)
     r:=&w.repo
     codes:[4]store.Hash // none, then three
-    for &code,i in codes[1:] {
-        record,_:=store.put(&f.s,{u8(i)})
-        entry,_:=folder_put(&f.s,{{name="m",kind=.File,address=record,size=1,files=1,id={0=1}}})
-        code=entry.address
-    }
+    for &code,i in codes[1:] {code=nx_sample_code(t,&f.s,{{name="main",defs={{id=1,name="f",does=u8(i)}}}})}
     other:=identity_make()
     commit_with :: proc(t:^testing.T,s:^store.Store,by:^Identity,id:Commit_Id,tree:store.Hash,parents:[]Revision,code:store.Hash,wip:bool) -> Revision {
         list:=make([dynamic]Attachment,context.temp_allocator)
@@ -1058,10 +1054,10 @@ the_code_of_a_nexus_change_is_taken_once :: proc(t:^testing.T) {
         return revision
     }
     tree,_:=tree_empty(&f.s)
-    for c in ([]struct {name:string,base,ours,theirs,want:int,error:Error}{
-        {"new there",0,0,1,1,.None},{"new there over a parent's",1,0,2,2,.None},{"changed there",1,1,2,2,.None},
-        {"changed here",1,2,1,2,.None},{"the same",0,1,1,1,.None},{"none there",0,1,0,1,.None},
-        {"changed apart",1,2,3,2,.Code_Apart},{"new on both",0,1,2,1,.Code_Apart},
+    for c in ([]struct {name:string,base,ours,theirs,want:int}{
+        {"new there",0,0,1,1},{"new there over a parent's",1,0,2,2},{"changed there",1,1,2,2},
+        {"changed here",1,2,1,2},{"the same",0,1,1,1},{"none there",0,1,0,1},
+        {"changed apart",1,2,3,-1},{"new on both",0,1,2,-1},
     }) {
         parent:=commit_with(t,&f.s,&r.identity,random_id(Commit_Id),tree,nil,codes[c.base],false)
         ours:=commit_with(t,&f.s,&r.identity,random_id(Commit_Id),tree,{parent},codes[c.ours],false)
@@ -1073,9 +1069,13 @@ the_code_of_a_nexus_change_is_taken_once :: proc(t:^testing.T) {
         testing.expect_value(t,tx_commit(&tx,.Restore,"set up"),Error.None)
         repo_leave(r)
         taken,e:=commit_take(r,ours,theirs,"take")
-        testing.expectf(t,e==c.error,"%s: %v",c.name,e)
-        if e!=.None {
-            testing.expectf(t,repo_working(r)==ours,"%s: nothing is written",c.name)
+        testing.expectf(t,e==.None,"%s: %v",c.name,e)
+        if c.want<0 {
+            got,_:=commit_get(&f.s,taken,context.temp_allocator)
+            n,_:=commit_conflicts(r,&got)
+            testing.expectf(t,taken!=ours && n==1,"%s: %d in conflict",c.name,n)
+            again,ae:=commit_take(r,taken,theirs,"again")
+            testing.expectf(t,ae==.None && again==taken,"%s: it holds both already: %v",c.name,ae)
             continue
         }
         testing.expectf(t,(taken==ours)==(c.want==c.ours) && repo_working(r)==taken,"%s: written only for what it brings",c.name)

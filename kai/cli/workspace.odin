@@ -89,6 +89,7 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
         rows:=make([dynamic]client.Changed,context.temp_allocator)
         if e:=client.changes(w,st.revision,&rows);e!=.None {return fail_error(a,verb,e,w)}
         changed_print(rows[:],"  ")
+        code_print(w,st.revision,"    ")
         if len(rows)==0 {fmt.println("  no changes")}
         if os.exists(client.path_join(w.root,vcs.PRIVATE_FILE)) {
             rules,valid:=vcs.private_load(w.root)
@@ -97,7 +98,7 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
             if fe!=.None {return fail_error(a,verb,fe,w)}
             fmt.printfln("  %d private %s (.kaiprivate)",len(files),len(files)==1?"file":"files")
         }
-        if st.conflicts>0 {say(a,os.stdout,"%s: kai resolve lists and settles what is in conflict",conflicts_text(int(st.conflicts)))}
+        if st.conflicts>0 {say(a,os.stdout,"%s: kai resolve lists and settles what is in conflict",conflicts_text(w,int(st.conflicts)))}
         if _,linked:=remote.machine_link_of(t,w.repo.id);linked && !p.remote_checked {
             fmt.println(p.offline?"Offline. Showing cached server information.":"Shared branch not verified.")
             return 0
@@ -259,6 +260,23 @@ changed_print :: proc(rows:[]client.Changed,indent:string) {
     }
 }
 
+CODE_ROWS :: 40 // of the Nexus code a text lists; --json lists them all
+
+// What revision did to its Nexus code, under the row of it.
+@(private)
+code_print :: proc(w:^vcs.Workspace,revision:vcs.Revision,indent:string) {
+    mark,rows,held,here,e:=client.code_changes(w,revision)
+    if e!=.None || mark==0 {return}
+    if !here {fmt.printfln("%s(its records are on the server: kai pull brings them)",indent)}
+    for x in rows[:min(len(rows),CODE_ROWS)] {fmt.printfln("%s%c %s%s%s%s",indent,x.mark,vcs.CODE_PREFIX,x.module,x.name!=""?".":"",x.name)}
+    if len(rows)>CODE_ROWS {fmt.printfln("%s... %d more",indent,len(rows)-CODE_ROWS)}
+    for x in held {
+        listed:=false
+        for y in rows {listed||=y.module==x.module && y.id==x.id}
+        if !listed {fmt.printfln("%sC %s",indent,x.path)}
+    }
+}
+
 // kai log: the visible commits as a graph, newest first, each with who
 // wrote it and when in this machine's time; with --ops the operations, which
 // undo --to takes; of a path, those that touched it, under the name it had.
@@ -350,16 +368,16 @@ cmd_resolve :: proc(p:^client.Project,a:^Args) -> int {
     list:=make([dynamic]client.Conflict_View,context.temp_allocator)
     why:string
     resolved,e:=client.resolve(&p.workspace,p.host,ask,&list,&why)
-    left:=len(list)==0?"no file is in conflict now":conflicts_text(len(list))
+    left:=len(list)==0?"no file is in conflict now":conflicts_text(&p.workspace,len(list))
     switch {
     case e!=.None: return fail_said(a,"resolve",e,why)
-    case ask.all: fmt.printfln("%d files resolved as %s; %s.",resolved,ask.whole==.Ours?"ours":"theirs",left)
+    case ask.all: fmt.printfln("%d %s resolved as %s; %s.",resolved,resolved==1?"conflict":"conflicts",ask.whole==.Ours?"ours":"theirs",left)
     case resolved>0: fmt.printfln("%s is resolved; %s.",ask.file,left)
     case len(list)==0: fmt.println("No conflicts in the working copy.")
     }
     if resolved>0 || ask.all {return 0}
     for c in list {
-        fmt.printfln("%s%s",c.path,c.asset?fmt.tprintf(" (asset, %d fields)",len(c.fields)):" (resolves whole: --ours, --theirs, or edit it until no marker line is left; --mark takes it as it is)")
+        fmt.printfln("%s%s",c.path,c.code?" (a declaration, which resolves whole: --ours, --theirs, or write it again with nxc)":c.asset?fmt.tprintf(" (asset, %d fields)",len(c.fields)):" (resolves whole: --ours, --theirs, or edit it until no marker line is left; --mark takes it as it is)")
         for f in c.fields {
             switch f.kind {
             case .Value: fmt.printfln("  %s\n    ours:   %s\n    theirs: %s",f.path,f.ours,f.theirs)
@@ -404,7 +422,7 @@ cmd_server :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> i
         pulled,e:=client.pull(p,t,len(positionals)==1?positionals[0]:"",nil,&x.progress)
         transfer_stop(&x)
         if e!=.None {return fail_why(a,verb,t,e,w)}
-        if pulled.conflicts>0 && len(w.state.conflicts)>0 {
+        if pulled.conflicts>0 && client.in_conflict(w) {
             return conflict_error(a,verb,w,"resolve the conflicts before continuing",client.workspace_conflicts(w),true)
         }
         if .Json in a.flags {
@@ -416,7 +434,7 @@ cmd_server :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> i
         switch {
         case pulled.conflicts>0 && t.why!="": say(a,os.stdout,"%s",t.why)
         case pulled.up_to_date: fmt.printfln("The working copy holds %s already.",pulled.name)
-        case pulled.conflicts>0: say(a,os.stdout,"Working copy %s takes %s; %s: kai resolve lists and settles what is in conflict.",client.commit_text(c.id),pulled.name,conflicts_text(int(pulled.conflicts)))
+        case pulled.conflicts>0: say(a,os.stdout,"Working copy %s takes %s; %s: kai resolve lists and settles what is in conflict.",client.commit_text(c.id),pulled.name,conflicts_text(w,int(pulled.conflicts)))
         case: fmt.printfln("Working copy %s takes %s.",client.commit_text(c.id),pulled.name)
         }
     case "switch":
@@ -429,8 +447,7 @@ cmd_server :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> i
         if e!=.None {return fail_why(a,verb,t,e,w)}
         say(a,os.stdout,"%s",client.switched_text(p,plan,done))
         c,_:=vcs.commit_get(w.repo.s,done.revision,context.temp_allocator)
-        totals,_:=vcs.tree_totals(w.repo.s,c.tree)
-        if totals.conflicts>0 {say(a,os.stdout,"%s: kai resolve lists and settles what is in conflict.",conflicts_text(int(totals.conflicts)))}
+        if n,_:=vcs.commit_conflicts(&w.repo,&c);n>0 {say(a,os.stdout,"%s: kai resolve lists and settles what is in conflict.",conflicts_text(w,int(n)))}
     case "land":
         result,e:=client.land(p,t,positionals[0],{expect_target=a.expect_target,expect_source=a.expect_source,message=a.message})
         if e==.Merge_Conflicts {
@@ -478,9 +495,11 @@ cmd_server :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> i
         transfer_stop(&x)
         if e!=.None {return fail_why(a,verb,t,e,w)}
         changed:=make([dynamic]string,context.temp_allocator)
+        before,_:=vcs.code_on_disk(w.root)
         refused:string
         if e:=client.restore(w,from,paths[:],&changed,&refused);e!=.None {return fail_said(a,"restore",e,refused,w)}
         fmt.printfln("%d files written as %s has them.",len(changed),positionals[0])
+        if code,said:=vcs.code_on_disk(w.root);said && code!=before {fmt.printfln("The Nexus code is that of %s.",positionals[0])}
     case "lock":
         paths:=make([dynamic]string,context.temp_allocator)
         for text in positionals {append(&paths,project_path(p,text))}
@@ -537,13 +556,19 @@ cmd_diff :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> int {
     if len(paths)>0 {
         if r,e:=client.revision_resolve(p,t,paths[0]);e==.None {target,paths=r,paths[1:]}
     }
+    c,_:=vcs.commit_get(w.repo.s,target,context.temp_allocator)
+    if .Stat not_in a.flags {
+        // The bytes of a commit this machine never stood on come first, when its team's server answers.
+        client.files_ensure(p,t,target)
+        for parent in c.parents {client.files_ensure(p,t,parent)}
+    }
     rows:=make([dynamic]client.Changed,context.temp_allocator)
     entries:[]vcs.Diff
     if e:=client.changes(w,target,&rows,entries=&entries);e!=.None {return fail_error(a,"diff",e,w)}
     picks:=make([]string,len(paths),context.temp_allocator)
     for text,i in paths {
         picks[i]=project_path(p,text)
-        named:=vcs.path_valid(picks[i]) && os.exists(client.path_join(w.root,picks[i]))
+        named:=picks[i]==vcs.CODE_PATH || vcs.path_valid(picks[i]) && os.exists(client.path_join(w.root,picks[i]))
         for x in rows {named||=vcs.path_under(x.path,picks[i])}
         if !named {
             if i>0 || len(paths)<len(a.positionals) {
@@ -553,12 +578,6 @@ cmd_diff :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> int {
             }
             return 1
         }
-    }
-    c,_:=vcs.commit_get(w.repo.s,target,context.temp_allocator)
-    if .Stat not_in a.flags {
-        // The bytes of a commit this machine never stood on come first, when its team's server answers.
-        client.files_ensure(p,t,target)
-        for parent in c.parents {client.files_ensure(p,t,parent)}
     }
     marks:=client.DETAIL_MARKS
     outer:=context.temp_allocator
@@ -573,7 +592,7 @@ cmd_diff :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> int {
         context.temp_allocator=virtual.arena_allocator(&scratch)
         defer virtual.arena_free_all(&scratch)
         d:client.File_Detail
-        e:=x.mark=='R'?vcs.Error.Invalid_Argument:client.diff_detail(w,entries,x.path,&d,host=p.host,stat=.Stat in a.flags)
+        e:=x.mark=='R' || x.path==vcs.CODE_PATH?vcs.Error.Invalid_Argument:client.diff_detail(w,entries,x.path,&d,host=p.host,stat=.Stat in a.flags)
         if .Json in a.flags {
             append(&report,e==.None?client.file_detail_report(x,&d,.Stat not_in a.flags,outer):client.file_report(x))
             continue
@@ -589,13 +608,26 @@ cmd_diff :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> int {
         case .Missing: counts=" (its bytes are on the server, which does not answer)"
         }
         if x.mark=='R' {fmt.printfln("R %s -> %s",x.from,x.path)} else {fmt.printfln("%c %s%s",x.mark,x.path,counts)}
+        if x.path==vcs.CODE_PATH {
+            code_print(w,target,"  ")
+            continue
+        }
         if .Stat in a.flags || e!=.None {continue}
         for row in d.rows {
             if row.kind==.Fold {fmt.printfln("  ... %d lines",row.skipped)} else {fmt.printfln("  %s %s",marks[row.kind],row.text)}
         }
         if d.cut>0 {fmt.printfln("  ... %d more rows",d.cut)}
     }
-    if .Json in a.flags {return print_report(client.Diff_Report{client.commit_text(c.id),client.hex(target[:]),report[:]})}
+    if .Json in a.flags {
+        coded:=len(picks)==0
+        for path in picks {coded||=path==vcs.CODE_PATH}
+        code:Maybe(client.Code_Report)
+        if coded {
+            e:vcs.Error
+            if code,e=client.code_report(w,target);e!=.None {return fail_error(a,"diff",e,w)}
+        }
+        return print_report(client.Diff_Report{client.commit_text(c.id),client.hex(target[:]),report[:],code})
+    }
     return 0
 }
 
@@ -611,8 +643,8 @@ project_path :: proc(p:^client.Project,text:string) -> string {
 }
 
 @(private)
-conflicts_text :: proc(n:int) -> string {
-    return n==1?"1 file is in conflict":fmt.tprintf("%d files are in conflict",n)
+conflicts_text :: proc(w:^vcs.Workspace,n:int) -> string {
+    return fmt.tprintf("%s in conflict",client.conflicts_are(w,n))
 }
 
 // Asks the server again when nothing here is named name: a branch may
@@ -740,7 +772,7 @@ cmd_wip :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> int 
     if .Json in a.flags {return print_report(client.pull_report(p,pulled))}
     switch {
     case pulled.up_to_date: fmt.printfln("The working copy holds what %s had not committed already.",name)
-    case pulled.conflicts>0: say(a,os.stdout,"Took what %s had not committed: %s. kai resolve lists and settles what is, and kai undo takes it all back.",name,conflicts_text(int(pulled.conflicts)))
+    case pulled.conflicts>0: say(a,os.stdout,"Took what %s had not committed: %s. kai resolve lists and settles what is, and kai undo takes it all back.",name,conflicts_text(w,int(pulled.conflicts)))
     case: say(a,os.stdout,"Took what %s had not committed into the working copy: kai undo takes it back.",name)
     }
     return 0

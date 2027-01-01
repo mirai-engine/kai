@@ -147,7 +147,7 @@ wip_pull :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]stri
     w:=&p.workspace
     r:=&w.repo
     snapshot_said(w,t) or_return
-    if len(w.state.conflicts)>0 {
+    if in_conflict(w) {
         t.why="files are in conflict: kai resolve settles them first"
         return {},.Invalid_Argument
     }
@@ -205,7 +205,7 @@ wip_pull :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]stri
         return pulled,e
     }
     pulled.revision,pulled.up_to_date=revision,revision==was
-    totals:=vcs.tree_totals(r.s,w.state.tree) or_return
-    pulled.conflicts=totals.conflicts
+    made:=vcs.commit_get(r.s,revision,context.temp_allocator) or_return
+    pulled.conflicts=vcs.commit_conflicts(r,&made) or_return
     return pulled,files_changed(w,before,changed,context.temp_allocator)
 }

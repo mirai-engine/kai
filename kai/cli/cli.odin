@@ -217,7 +217,7 @@ fail_said :: proc(a:^Args,command:string,e:vcs.Error,why:string,w:^vcs.Workspace
         case .Other_Store: code="other_store"
         }
         paths:[]string
-        if w!=nil && (e==.Merge_Conflicts || e==.Invalid_Argument && len(w.state.conflicts)>0 && (command=="merge" || command=="push")) {
+        if w!=nil && (e==.Merge_Conflicts || e==.Invalid_Argument && client.in_conflict(w) && (command=="merge" || command=="push")) {
             paths=client.workspace_conflicts(w)
             code="merge_conflicts"
         }

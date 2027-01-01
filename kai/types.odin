@@ -93,7 +93,7 @@ Error :: enum u8 {
     Dirty_Workspace,
     Merge_Conflicts,
     Target_Changed,
-    Code_Apart,       // both sides of a merge changed the code a Nexus change attaches, which Kai does not merge
+    Code_Lost,        // .kai/nx names code that is in neither the store nor .kai/packs
     Workspace_Changed, // another command updated the folder while the lock was released
 }
 
@@ -124,7 +124,7 @@ error_text :: proc(error:Error) -> string {
     case .Merge_Conflicts: return "the changes conflict"
     case .Workspace_Changed: return "the local workspace changed while Kai was talking to the server. Check kai status before retrying"
     case .Target_Changed: return "the verified revision changed. Check the branch again"
-    case .Code_Apart: return "both sides changed the Nexus code of these changes, which Kai does not merge: commit yours and merge them with Nexus, or take yours back with kai undo and run it again"
+    case .Code_Lost: return "the Nexus code .kai/nx names is neither in this store nor in .kai/packs: import it again with nxc, or delete .kai/nx to get back that of the commit"
     case .Merged: return "that operation only merged what two workspaces of the repository wrote apart and made no edit of its own: undo the operation under it that made the edit, from the workspace that made it"
     }
     return ""
@@ -174,18 +174,24 @@ store_error :: proc "contextless" (e:store.Error) -> Error {
 // Puts bytes as an object of kind, uncommitted: the commit of the operation
 // that names it makes it durable.
 object_put :: proc(s:^store.Store,kind:Object_Kind,bytes:[]u8,extra:[]u8={}) -> (address:store.Hash,error:Error) {
-    if len(bytes)>RECORD_MAX {return {},.Too_Large}
     meta:[size_of(Meta)+64]u8
     if len(extra)>64 {return {},.Invalid_Argument}
     head:=object_meta(kind)
     copy(meta[:],head[:])
     copy(meta[size_of(Meta):],extra)
+    return object_put_meta(s,bytes,meta[:size_of(Meta)+len(extra)])
+}
+
+// Puts bytes as an object whose root carries meta: with no store, its address alone.
+@(private)
+object_put_meta :: proc(s:^store.Store,bytes,meta:[]u8) -> (address:store.Hash,error:Error) {
+    if len(bytes)>RECORD_MAX {return {},.Too_Large}
     if s==nil {
         w:store.Object_Writer
         if e:=address_writer_init(&w);e!=.None {return {},store_error(e)}
         defer store.object_writer_destroy(&w)
         if e:=store.object_write(&w,bytes);e!=.None {return {},store_error(e)}
-        a,_,e:=store.object_finish(&w,meta[:size_of(Meta)+len(extra)])
+        a,_,e:=store.object_finish(&w,meta)
         return a,store_error(e)
     }
     p,begin:=store.put_begin(s)
@@ -194,7 +200,7 @@ object_put :: proc(s:^store.Store,kind:Object_Kind,bytes:[]u8,extra:[]u8={}) -> 
         store.put_abandon(&p)
         return {},store_error(e)
     }
-    a,_,e:=store.put_finish(&p,meta[:size_of(Meta)+len(extra)])
+    a,_,e:=store.put_finish(&p,meta)
     return a,store_error(e)
 }
 

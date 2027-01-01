@@ -346,13 +346,12 @@ log :: proc(w:^vcs.Workspace,t:^remote.Machine,limit:int,out:^[dynamic]Log_Row,a
         c:=&row.commit
         if path=="" && !row.working && c.description=="" && len(names)==0 && len(c.parents)<=1 && !slice.contains(extra,v) {
             base:=vcs.parents_tree(r,c.parents) or_return
-            if base==c.tree {
+            if base==c.tree && !(vcs.commit_code_changed(r,c) or_return) {
                 through[v]=len(c.parents)==1?c.parents[0]:{}
                 continue
             }
         }
-        totals:=vcs.tree_totals(r.s,c.tree) or_return
-        row.conflicts=totals.conflicts
+        row.conflicts=vcs.commit_conflicts(r,c) or_return
         row.author=clone(author_text(t,listed?&o:nil,c.author),allocator) or_return
         parents:=make([dynamic]vcs.Revision,0,len(c.parents),allocator)
         for parent in c.parents {append(&parents,parent)}
@@ -421,10 +420,30 @@ diff :: proc(w:^vcs.Workspace,revision:vcs.Revision,out:^[dynamic]vcs.Diff,alloc
     return vcs.tree_diff(r.s,before,c.tree,out,allocator)
 }
 
+// What a commit did to the Nexus code of its parents, by module and name, in
+// the temp allocator: the modules and declarations it touched and those its
+// code holds in conflict. mark: of the code whole, 0 when it did nothing to it.
+// here: false when not all of it is on this machine, and then rows are none.
+code_changes :: proc(w:^vcs.Workspace,revision:vcs.Revision) -> (mark:u8,rows:[]vcs.Code_Change,conflicts:[]vcs.Code_Conflict,here:bool,error:vcs.Error) {
+    r:=&w.repo
+    c:=vcs.commit_get(r.s,revision,context.temp_allocator) or_return
+    before,code:store.Hash
+    before,code,here=vcs.commit_codes(r,&c) or_return
+    mark=vcs.code_mark(r.s,before,code)
+    if mark==0 && vcs.code_conflicts_count(r.s,code)>0 {mark='C'}
+    if mark==0 || !here {return}
+    list,held:=make([dynamic]vcs.Code_Change,context.temp_allocator),make([dynamic]vcs.Code_Conflict,context.temp_allocator)
+    e:=vcs.code_diff(r.s,before,code,&list)
+    if e==.None {e=vcs.code_conflicts(r.s,code,&held)}
+    if e==.Missing {return mark,nil,nil,false,.None}
+    return mark,list[:],held[:],true,e
+}
+
 // The files a commit touched, by path: what it did to the files of its
 // parents, a file that left one path for another with the same bytes as one
 // move, and every file its tree holds in conflict, which a merge leaves there
 // though the commit itself wrote none of them (held false leaves those out).
+// Its Nexus code, when it touched it, is one at vcs.CODE_PATH (code_changes).
 // With entries, also give the sorted tree diff in temporary memory for diff_detail.
 changes :: proc(w:^vcs.Workspace,revision:vcs.Revision,out:^[dynamic]Changed,allocator:=context.temp_allocator,held:=true,entries:^[]vcs.Diff=nil) -> vcs.Error {
     r:=&w.repo
@@ -447,8 +466,16 @@ changes :: proc(w:^vcs.Workspace,revision:vcs.Revision,out:^[dynamic]Changed,all
     #reverse for x,k in out[first:] {
         if x.mark==0 {ordered_remove(out,first+k)}
     }
-    if !held {return .None}
     c:=vcs.commit_get(r.s,revision,context.temp_allocator) or_return
+    before,code,_:=vcs.commit_codes(r,&c) or_return
+    mark:=vcs.code_mark(r.s,before,code)
+    if mark==0 && held && vcs.code_conflicts_count(r.s,code)>0 {mark='C'}
+    if mark!=0 {
+        at:=first
+        for at<len(out) && out[at].path<vcs.CODE_PATH {at+=1}
+        if _,e:=inject_at(out,at,Changed{path=vcs.CODE_PATH,mark=mark});e!=nil {return .Out_Of_Memory}
+    }
+    if !held {return .None}
     totals:=vcs.tree_totals(r.s,c.tree) or_return
     if totals.conflicts==0 {return .None}
     files:=make([dynamic]vcs.File,context.temp_allocator)
@@ -545,7 +572,7 @@ op_walk :: proc(w:^vcs.Workspace,steps:int,redo:bool,allocator:runtime.Allocator
     vcs.workspace_update(w) or_return
     c:=vcs.commit_get(r.s,vcs.repo_working(r),context.temp_allocator) or_return
     base:=vcs.parents_tree(r,c.parents) or_return
-    walked.changes=len(c.parents)==1 && c.tree!=base
+    walked.changes=len(c.parents)==1 && (c.tree!=base || (vcs.commit_code_changed(r,&c) or_return))
     return walked,stopped
 }
 

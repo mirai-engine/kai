@@ -37,8 +37,8 @@ land :: proc(p:^Project,t:^remote.Machine,name:string,options:=Land_Options{}) -
         return result,.Invalid_Argument
     }
     c:=vcs.commit_get(r.s,vcs.repo_working(r),context.temp_allocator) or_return
-    if len(w.state.conflicts)>0 {
-        result.conflict_paths=conflict_paths(r.s,c.tree) or_return
+    if in_conflict(w) {
+        result.conflict_paths=conflict_paths(r.s,c.tree,vcs.commit_code_of(r,&c) or_return) or_return
         result.conflicts=len(result.conflict_paths)
         t.why="resolve the current conflicts before landing"
         return result,.Merge_Conflicts
@@ -65,21 +65,22 @@ land :: proc(p:^Project,t:^remote.Machine,name:string,options:=Land_Options{}) -
     files_ensure(p,t,source) or_return
     for ancestor in merge_bases(r,{base,source}) {files_ensure(p,t,ancestor) or_return}
     tree:=vcs.parents_tree(r,{base,source}) or_return
-    totals:=vcs.tree_totals(r.s,tree) or_return
-    if totals.conflicts>0 {
-        result.conflicts=int(totals.conflicts)
-        result.conflict_paths=conflict_paths(r.s,tree) or_return
+    code:=vcs.parents_code(r,{base,source}) or_return
+    result.conflict_paths=conflict_paths(r.s,tree,code) or_return
+    if len(result.conflict_paths)>0 {
+        result.conflicts=len(result.conflict_paths)
         t.why=fmt.tprintf("resolve the conflicts on %s before landing. %s is unchanged",name,result.target)
         return result,.Merge_Conflicts
     }
     parent:=vcs.commit_get(r.s,base,context.temp_allocator) or_return
     tip:=base
-    result.already=tree==parent.tree
+    result.already=tree==parent.tree && code==(vcs.repo_code(r,base) or_return)
     if !result.already {
         message:=options.message
         if message=="" {message=fmt.tprintf("Land %s",name)}
         now:=time.now()._nsec
         next:=vcs.Commit{id=vcs.random_id(vcs.Commit_Id),parents={base},tree=tree,description=message,created=now,written=now,author=r.identity.key}
+        vcs.commit_code_set(r,&next,code) or_return
         tip=vcs.commit_put(r.s,&next,&r.identity) or_return
         result.commit=commit_text(next.id)
     }
@@ -123,12 +124,19 @@ land :: proc(p:^Project,t:^remote.Machine,name:string,options:=Land_Options{}) -
     return
 }
 
+// The files of tree and the declarations of code in conflict, as kai resolve
+// takes them, in the temp allocator.
 @(private)
-conflict_paths :: proc(s:^store.Store,tree:store.Hash) -> (paths:[]string,error:vcs.Error) {
-    files:=make([dynamic]vcs.File,context.temp_allocator)
-    vcs.tree_files(s,tree,&files,context.temp_allocator) or_return
+conflict_paths :: proc(s:^store.Store,tree,code:store.Hash) -> (paths:[]string,error:vcs.Error) {
     list:=make([dynamic]string,context.temp_allocator)
-    for f in files {if f.kind==.Conflict {append(&list,f.path)}}
+    if (vcs.tree_totals(s,tree) or_return).conflicts>0 {
+        files:=make([dynamic]vcs.File,context.temp_allocator)
+        vcs.tree_files(s,tree,&files,context.temp_allocator) or_return
+        for f in files {if f.kind==.Conflict {append(&list,f.path)}}
+    }
+    held:=make([dynamic]vcs.Code_Conflict,context.temp_allocator)
+    vcs.code_conflicts(s,code,&held) or_return
+    for x in held {append(&list,x.path)}
     return list[:],.None
 }
 
@@ -234,7 +242,7 @@ finish_folder :: proc(p:^Project,result:^Land_Result,source,tip:vcs.Revision,id:
     if entries,de:=os.read_directory_by_path(path_join(folder,vcs.STATE_FOLDER),-1,context.temp_allocator);de==nil {
         for entry in entries {
             switch entry.name {
-            case "workspace","lock","index","closing":
+            case "workspace","lock","index","closing","nx","nx-base","nx-catalog","nx-checked","nx-tests","packs":
             case:
                 result.cleanup=fmt.tprintf("preserved: unknown state entry %s/%s",vcs.STATE_FOLDER,entry.name)
                 return
@@ -250,9 +258,26 @@ finish_folder :: proc(p:^Project,result:^Land_Result,source,tip:vcs.Revision,id:
 // Partial workspaces may not materialize every conflicting file.
 workspace_conflicts :: proc(w:^vcs.Workspace) -> []string {
     if c,e:=vcs.commit_get(w.repo.s,vcs.repo_working(&w.repo),context.temp_allocator);e==.None {
-        if paths,pe:=conflict_paths(w.repo.s,c.tree);pe==.None && len(paths)>0 {return paths}
+        code,ce:=vcs.commit_code_of(&w.repo,&c)
+        if paths,pe:=conflict_paths(w.repo.s,c.tree,code);ce==.None && pe==.None && len(paths)>0 {return paths}
     }
     out:=make([]string,len(w.state.conflicts),context.temp_allocator)
     for f,i in w.state.conflicts {out[i]=f.path}
     return out
+}
+
+// Whether the working copy holds a file or a declaration of its Nexus code in conflict.
+in_conflict :: proc(w:^vcs.Workspace) -> bool {return len(w.state.conflicts)>0 || w.code_conflicts>0}
+
+// n files, or what they are when declarations are among them, in the temp allocator.
+conflicts_count :: proc(w:^vcs.Workspace,n:int) -> string {
+    switch {
+    case w.code_conflicts==0: return fmt.tprintf("%d %s",n,n==1?"file":"files")
+    case len(w.state.conflicts)==0: return fmt.tprintf("%d %s",n,n==1?"declaration":"declarations")
+    }
+    return fmt.tprintf("%d files and declarations",n)
+}
+
+conflicts_are :: proc(w:^vcs.Workspace,n:int) -> string {
+    return fmt.tprintf("%s %s",conflicts_count(w,n),n==1?"is":"are")
 }

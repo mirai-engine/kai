@@ -294,6 +294,7 @@ Workspace :: struct {
     options:Workspace_Options,
     obstacle:string,          // what stopped the last checkout that was Blocked
     skipped:[dynamic]Ignored, // what the last snapshot could not version (skipped_add), by path
+    code_conflicts:int,       // declarations of the Nexus code in conflict, as of the last snapshot or checkout
     closing:bool,             // a close began: only workspace_forget goes on with it
     bits_lost:bool,           // the volume keeps no executable bit (executable_lost)
     waiting:string,           // why the files of the working copy are not all written, with the way out; "": they are
@@ -796,6 +797,13 @@ workspace_pending :: proc(s:^store.Store,root:string,checkouts:[]string,verified
         f.address=address
     }
     for f in found {if f.address=={} {return f.path,.None}}
+    // The Nexus code of the folder is that of the commit @ stands on.
+    if code,said:=code_on_disk(root);said {
+        g:Repo
+        g.s=s
+        graph_init(&g.graph,a)
+        if code!=(repo_code(&g,current.parents[0]) or_return) {return CODE_PATH,.None}
+    }
     return
 }
 
@@ -858,6 +866,8 @@ workspace_snapshot :: proc(w:^Workspace,what:="") -> (report:Snapshot_Report,err
     recover(w) or_return
     repo_refresh(&w.repo) or_return
     working:=commit_get(w.repo.s,repo_working(&w.repo),context.temp_allocator) or_return
+    disk:=code_disk(w.root) or_return
+    lost:=code_bring(w,&disk) or_return
     ig,relisted:=ignore_load(w) or_return
     held:=held_rows(w) or_return
     found:=make([dynamic]Found,context.temp_allocator)
@@ -922,14 +932,16 @@ workspace_snapshot :: proc(w:^Workspace,what:="") -> (report:Snapshot_Report,err
     conflicts_apply(&w.repo.merger,&st,&files) or_return
     snapshot_identify(w,&working,files[:]) or_return
     root:=tree_build(w.repo.s,files[:]) or_return
-    merged:store.Hash
+    merged,code:store.Hash
     {
         // The working commit is read again: another workspace may have rewritten it since.
         repo_enter(&w.repo) or_return
         defer repo_leave(&w.repo)
         working=commit_get(w.repo.s,repo_working(&w.repo),context.temp_allocator) or_return
         merged=tree_merge3(&w.repo.merger,disk_tree(w,working.tree),working.tree,root) or_return
-        report.revision=commit_snapshot(&w.repo,merged,merged!=root,what) or_return
+        had:=commit_code_of(&w.repo,&working) or_return
+        code=code_taken(w.repo.s,&disk,had) or_return
+        report.revision=commit_snapshot(&w.repo,merged,merged!=root || code!=had && code!=disk.code,what,code) or_return
     }
     index_save(w,&next) or_return
     st.op,st.tree=w.repo.op,root
@@ -949,7 +961,9 @@ workspace_snapshot :: proc(w:^Workspace,what:="") -> (report:Snapshot_Report,err
             why=fmt.tprintf("%s; any command after that writes the files, or kai undo takes the commit back",e==.Blocked?w.obstacle:error_text(e))
         }
     }
-    return report,text_set(w,&w.waiting,why)
+    text_set(w,&w.waiting,why) or_return
+    if lost && code=={} {return report,text_set(w,&w.waiting,strings.concatenate({error_text(.Code_Lost),". It stays as it is"},context.temp_allocator))}
+    return report,code_write(w,code,disk)
 }
 
 // Gives the files of a snapshot, sorted by path, their ids: those of the tree
@@ -979,9 +993,11 @@ snapshot_identify :: proc(w:^Workspace,working:^Commit,files:[]File) -> Error {
     return files_identify(s,files,gone[:],parent[:],w.bits_lost)
 }
 
-// Says the files on disk came from tree: what they hold beyond it is an edit,
-// which the next snapshot records over the working copy as the view has it.
-workspace_from :: proc(w:^Workspace,tree:store.Hash) -> Error {
+// Says the files on disk came from tree and their Nexus code from code: what
+// they hold beyond them is an edit, which the next snapshot records over the
+// working copy as the view has it.
+workspace_from :: proc(w:^Workspace,tree,code:store.Hash) -> Error {
+    code_from(w,code) or_return
     st:=w.state
     st.tree=tree
     state_save(w,&st) or_return
@@ -2219,6 +2235,7 @@ text_set :: proc(w:^Workspace,held:^string,text:string) -> Error {
 @(private)
 workspace_write :: proc(w:^Workspace,tree:store.Hash) -> Error {
     e:=checkout(w,tree)
+    if e==.None {return workspace_code(w)}
     if e!=.Blocked || w.state.target=={} {return e}
     workspace_snapshot(w) or_return
     return w.waiting==""?.None:.Blocked
@@ -2650,7 +2667,7 @@ workspace_new :: proc(w:^Workspace,parents:[]Revision,description:="",closing:Ma
     was:=commit_get(w.repo.s,report.revision,context.temp_allocator) or_return
     revision=commit_new(&w.repo,parents,description,closing,onto=onto,take=take) or_return
     c:=commit_get(w.repo.s,revision,context.temp_allocator) or_return
-    if w.waiting!="" && c.tree==was.tree {return} // the same files wait on
+    if w.waiting!="" && c.tree==was.tree {return revision,workspace_code(w)} // the same files wait on
     workspace_write(w,c.tree) or_return
     return repo_working(&w.repo),.None
 }
@@ -2663,15 +2680,31 @@ workspace_update :: proc(w:^Workspace) -> Error {
     if working=={} {return .Stale}
     c:=commit_get(w.repo.s,working,context.temp_allocator) or_return
     if c.tree==w.state.tree {
-        return text_set(w,&w.waiting,"")
+        text_set(w,&w.waiting,"") or_return
+        return workspace_code(w)
     }
     return workspace_write(w,c.tree)
+}
+
+// Settles in the working copy the declarations of its Nexus code ids, every one
+// in conflict when nil, with their first version or with theirs the last, and
+// writes what is left. what: the operation.
+workspace_code_resolve :: proc(w:^Workspace,ids:[]string,theirs:bool,what:string) -> Error {
+    r:=&w.repo
+    {
+        repo_enter(r) or_return
+        defer repo_leave(r)
+        c:=commit_get(r.s,repo_working(r),context.temp_allocator) or_return
+        code:=code_resolve(r.s,commit_code_of(r,&c) or_return,ids,theirs) or_return
+        commit_snapshot(r,c.tree,what=what,code=code) or_return
+    }
+    return workspace_code(w)
 }
 
 Status :: struct {
     recovered:bool,    // a switch was cut midway, and what it had left to write was taken up
     revision:Revision, // the working copy
-    conflicts:u32,
+    conflicts:u32,     // files and declarations of the Nexus code
     changes:[dynamic]Diff, // what the working copy changed from its parents
     report:Snapshot_Report,
 }
@@ -2682,8 +2715,7 @@ workspace_status :: proc(w:^Workspace,allocator:=context.allocator) -> (status:S
     status.report=workspace_snapshot(w) or_return
     status.revision=status.report.revision
     c:=commit_get(w.repo.s,status.revision,context.temp_allocator) or_return
-    totals:=tree_totals(w.repo.s,c.tree) or_return
-    status.conflicts=totals.conflicts
+    status.conflicts=commit_conflicts(&w.repo,&c) or_return
     base:=parents_tree(&w.repo,c.parents) or_return
     status.changes=make([dynamic]Diff,allocator)
     tree_diff(w.repo.s,base,c.tree,&status.changes,allocator) or_return
@@ -2720,7 +2752,7 @@ workspace_add :: proc(w:^Workspace,root:string,s:^store.Store,from:string,identi
     w.state.repo,w.state.id,w.state.op,w.state.tree=w.repo.id,w.repo.workspace,w.repo.op,empty
     state_save(w,&w.state) or_return
     made:=commit_get(s,revision,context.temp_allocator) or_return
-    checkout(w,made.tree) or_return
+    workspace_write(w,made.tree) or_return
     return folder_note(w)
 }
 
@@ -2837,6 +2869,7 @@ state_remove :: proc(root:string) -> bool {
     for entry in listed {
         if entry.kind==.File && strings.has_suffix(entry.name,TEMP_SUFFIX) {os.remove(path_join(folder,entry.name))}
     }
+    nx_remove(root)
     for name in STATE_FILES {os.remove(path_join(folder,name))}
     os.remove(folder)
     return !os.exists(path_join(folder,"workspace"))

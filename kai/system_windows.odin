@@ -72,6 +72,13 @@ lock_take :: proc(path:string) -> (lock:Lock,error:Error) {
     return {file},.None
 }
 
+// nxc does not run here: nothing locks the folder.
+@(private)
+folder_lock :: proc(path:string) -> (lock:Lock,error:Error) {return {},.None}
+
+@(private)
+file_link :: proc(from,to:string) -> bool {return false}
+
 @(private)
 lock_release :: proc(lock:^Lock) {
     if lock.file==nil {return}

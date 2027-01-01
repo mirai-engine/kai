@@ -535,12 +535,16 @@ tx_commit :: proc(tx:^Tx,kind:Op_Kind,description:string,undone:=store.Hash{},pa
     return graph_extend(&r.graph,r.s,r.view.heads[:])
 }
 
-// A new commit in the transaction: its revision.
-commit_create :: proc(tx:^Tx,parents:[]Revision,tree:store.Hash,description:string,id:=Commit_Id{},created:=i64(0)) -> (revision:Revision,error:Error) {
+// A new commit in the transaction: its revision. code: its Nexus code, that of
+// its parents merged when not given.
+commit_create :: proc(tx:^Tx,parents:[]Revision,tree:store.Hash,description:string,id:=Commit_Id{},created:=i64(0),code:Maybe(store.Hash)=nil) -> (revision:Revision,error:Error) {
     now:=time.now()._nsec
     c:=Commit{id=id,tree=tree,author=tx.r.identity.key,created=created,written=now,parents=parents,description=description}
     if c.id==({}) {c.id=random_id(Commit_Id)}
     if c.created==0 {c.created=now}
+    held,given:=code.?
+    if !given {held=parents_code(tx.r,parents) or_return}
+    commit_code_set(tx.r,&c,held) or_return
     revision=commit_put(tx.r.s,&c,&tx.r.identity) or_return
     return
 }
@@ -646,6 +650,13 @@ tx_rebase_descendants :: proc(tx:^Tx) -> Error {
         from_tree:=parents_tree(r,old_parents[:]) or_return
         onto_tree:=parents_tree(r,new_parents[:]) or_return
         tree:=tree_rebase(&r.merger,c.tree,from_tree,onto_tree) or_return
+        // One that says nothing of its code has that of its new parents.
+        if commit_code(&c)!={} {
+            from,onto,own:=parents_code(r,old_parents[:]) or_return,parents_code(r,new_parents[:]) or_return,commit_code_of(r,&c) or_return
+            if from!=onto {own=code_merge3(r.s,from,onto,own) or_return}
+            c.parents=new_parents[:]
+            commit_code_set(r,&c,own) or_return
+        }
         c.parents=new_parents[:]
         c.tree=tree
         c.written=time.now()._nsec
@@ -724,6 +735,12 @@ tree_without :: proc(r:^Repo,tree:store.Hash,revision:Revision) -> (result:store
     return tree_merge3(&r.merger,c.tree,tree,parents_tree(r,c.parents) or_return)
 }
 
+// code without what the commit revision did to that of its parents.
+code_without :: proc(r:^Repo,code:store.Hash,revision:Revision) -> (result:store.Hash,error:Error) {
+    c:=commit_get(r.s,revision,context.temp_allocator) or_return
+    return code_merge3(r.s,repo_code(r,revision) or_return,code,parents_code(r,c.parents) or_return)
+}
+
 // A new empty commit on parents, made this workspace's working copy. closing,
 // when given, describes the working commit it leaves, in the same operation:
 // a parent that names that commit is the commit as described. closed, when
@@ -791,11 +808,15 @@ commit_new :: proc(r:^Repo,parents:[]Revision,description:="",closing:Maybe(stri
         left=closed
     }
     tree:=parents_tree(r,parents) or_return
-    if take.without!={} {tree=tree_without(r,tree,take.without) or_return}
-    revision=commit_create(&tx,parents,tree,description) or_return
+    code:=parents_code(r,parents) or_return
+    if take.without!={} {
+        tree=tree_without(r,tree,take.without) or_return
+        code=code_without(r,code,take.without) or_return
+    }
+    revision=commit_create(&tx,parents,tree,description,code=code) or_return
     if take.what!="" && description!="" {
         totals:=tree_totals(r.s,tree) or_return
-        if totals.conflicts==0 {revision=commit_create(&tx,{revision},tree,"") or_return}
+        if totals.conflicts==0 && code_conflicts_count(r.s,code)==0 {revision=commit_create(&tx,{revision},tree,"",code=code) or_return}
     }
     was:=view_branch_of(&r.view,r.workspace)
     branch:=onto.? or_else was
@@ -854,8 +875,7 @@ branches_taken :: proc(tx:^Tx) -> (taken:[]Branch_Taken,error:Error) {
     new:=branch_stands(r,&tx.view,after) or_return
     if new=={} {return}
     c:=commit_get(r.s,new,context.temp_allocator) or_return
-    totals:=tree_totals(r.s,c.tree) or_return
-    if totals.conflicts>0 {return}
+    if (commit_conflicts(r,&c) or_return)>0 {return}
     names:=make([dynamic]string,context.temp_allocator)
     tips:=make([dynamic]Revision,context.temp_allocator)
     for &b in tx.view.branches {
@@ -913,7 +933,7 @@ working_abandon :: proc(tx:^Tx,left:Revision) -> Error {
 // parent, and no Nexus code its parent does not have.
 commit_empty :: proc(r:^Repo,c:^Commit) -> (empty:bool,error:Error) {
     if c.description!="" || len(c.parents)>1 {return false,.None}
-    if code:=commit_code(c);code!={} && code!=(parents_code(r.s,c.parents) or_return) {return false,.None}
+    if commit_code_changed(r,c) or_return {return false,.None}
     base:=parents_tree(r,c.parents) or_return
     return base==c.tree,.None
 }
@@ -939,22 +959,23 @@ workspace_point :: proc(tx:^Tx,id:Workspace_Id,revision:Revision) -> Error {
     return .None
 }
 
-// Rewrites revision with another description or tree (zero keeps it): the
-// new revision. Its descendants move onto it.
+// Rewrites revision with another description, tree (zero keeps it) or Nexus
+// code: the new revision. Its descendants move onto it.
 @(private)
-commit_rewrite :: proc(tx:^Tx,revision:Revision,description:Maybe(string),tree:store.Hash) -> (rewritten:Revision,error:Error) {
-    rewritten=commit_written(tx.r,revision,description,tree) or_return
+commit_rewrite :: proc(tx:^Tx,revision:Revision,description:Maybe(string),tree:store.Hash,code:Maybe(store.Hash)=nil) -> (rewritten:Revision,error:Error) {
+    rewritten=commit_written(tx.r,revision,description,tree,code) or_return
     tx_rewrite(tx,revision,rewritten) or_return
     return
 }
 
-// revision with another description or tree (zero keeps it), written to the
-// store and named by no view.
+// revision with another description, tree (zero keeps it) or Nexus code,
+// written to the store and named by no view.
 @(private)
-commit_written :: proc(r:^Repo,revision:Revision,description:Maybe(string),tree:store.Hash) -> (written:Revision,error:Error) {
+commit_written :: proc(r:^Repo,revision:Revision,description:Maybe(string),tree:store.Hash,code:Maybe(store.Hash)=nil) -> (written:Revision,error:Error) {
     c:=commit_get(r.s,revision,context.temp_allocator) or_return
     if d,given:=description.?;given {c.description=d}
     if tree!={} {c.tree=tree}
+    if held,given:=code.?;given {commit_code_set(r,&c,held) or_return}
     c.written=time.now()._nsec
     commit_sign_as(&c,&r.identity) or_return
     return commit_put(r.s,&c,&r.identity)
@@ -980,8 +1001,9 @@ commit_describe :: proc(r:^Repo,revision:Revision,description:string) -> (rewrit
     return
 }
 
-// Gives revision the tree of another commit; with paths, only the files at
-// and under them, which it holds after as the other commit does. A path that
+// Gives revision the tree and the Nexus code of another commit; with paths,
+// only the files at and under them, which it holds after as the other commit
+// does, and the code when CODE_PATH is one. A path that
 // is none of the project, or that names no file of either commit, is an
 // Invalid_Argument that says why in refused, in the temp allocator.
 commit_restore :: proc(r:^Repo,revision:Revision,from:Revision,paths:[]string=nil,refused:^string=nil) -> (rewritten:Revision,error:Error) {
@@ -990,8 +1012,14 @@ commit_restore :: proc(r:^Repo,revision:Revision,from:Revision,paths:[]string=ni
     defer repo_leave(r)
     source:=commit_get(r.s,from,context.temp_allocator) or_return
     tree:=source.tree
-    if len(paths)>0 {
-        c:=commit_get(r.s,revision,context.temp_allocator) or_return
+    c:=commit_get(r.s,revision,context.temp_allocator) or_return
+    code:=commit_code_of(r,&c) or_return
+    some:=len(paths)>0
+    paths,coded:=paths_code(paths)
+    if coded {code=repo_code(r,from) or_return}
+    if some && len(paths)==0 {
+        tree=c.tree
+    } else if some {
         files:=make([dynamic]File,context.temp_allocator)
         taken:=make([dynamic]File,context.temp_allocator)
         tree_files(r.s,c.tree,&files,context.temp_allocator) or_return
@@ -1026,15 +1054,27 @@ commit_restore :: proc(r:^Repo,revision:Revision,from:Revision,paths:[]string=ni
         tree=tree_build(r.s,files[:]) or_return
     }
     tx:=tx_begin(r) or_return
-    rewritten=commit_rewrite(&tx,revision,nil,tree) or_return
+    rewritten=commit_rewrite(&tx,revision,nil,tree,code) or_return
     tx_commit(&tx,.Restore,"restore commit") or_return
     return
 }
 
+// paths without CODE_PATH, in the temp allocator, and whether the code goes
+// with them: it does when they name it, and when they are none, which is all.
+@(private)
+paths_code :: proc(paths:[]string) -> (files:[]string,coded:bool) {
+    if len(paths)==0 {return nil,true}
+    out:=make([dynamic]string,context.temp_allocator)
+    for p in paths {
+        if p==CODE_PATH {coded=true} else {append(&out,p)}
+    }
+    return out[:],coded
+}
+
 // Merges into the files of revision what the commit from did to its parents,
 // and names who made it among the coauthors: the same revision when it holds
-// that already. What does not merge is a conflict in its files, and Code_Apart
-// in its Nexus code. what: the operation, which one undo takes back whole.
+// that already. What does not merge is a conflict in its files or in the
+// declarations of its Nexus code. what: the operation, which one undo takes back whole.
 commit_take :: proc(r:^Repo,revision,from:Revision,what:string) -> (rewritten:Revision,error:Error) {
     revision:=revision
     repo_enter_on(r,&revision) or_return
@@ -1047,7 +1087,7 @@ commit_take :: proc(r:^Repo,revision,from:Revision,what:string) -> (rewritten:Re
     c.tree,c.written=tree,time.now()._nsec
     commit_sign_as(&c,&r.identity) or_return
     commit_sign_as(&taken,&r.identity) or_return // its author goes among its coauthors, which join
-    commit_join(&c,&taken,parents_code(r.s,taken.parents) or_return) or_return
+    commit_join(r,&c,&taken,parents_code(r,taken.parents) or_return) or_return
     if same && slice.equal(c.attachments,attached) {return revision,.None}
     tx:=tx_begin(r) or_return
     rewritten=commit_put(r.s,&c,&r.identity) or_return
@@ -1074,9 +1114,13 @@ refuse :: proc(refused:^string,parts:..string) -> Error {
 }
 
 // The tree of the first half of a split of c: its parents' tree with what c
-// did to the picked paths.
+// did to the picked paths, and its code, its parents' unless CODE_PATH is one.
 @(private)
-split_tree :: proc(r:^Repo,c:^Commit,paths:[]string,refused:^string) -> (tree:store.Hash,error:Error) {
+split_tree :: proc(r:^Repo,c:^Commit,paths:[]string,refused:^string) -> (tree,code:store.Hash,error:Error) {
+    paths,coded:=paths_code(paths)
+    changed:=commit_code_changed(r,c) or_return
+    if coded && !changed {return {},{},refuse(refused,CODE_PATH,": the commit did not change the Nexus code: pick what its diff lists")}
+    code=coded?commit_code_of(r,c) or_return:parents_code(r,c.parents) or_return
     base:=parents_tree(r,c.parents) or_return
     diffs:=make([dynamic]Diff,context.temp_allocator)
     tree_diff(r.s,base,c.tree,&diffs,context.temp_allocator) or_return
@@ -1086,9 +1130,9 @@ split_tree :: proc(r:^Repo,c:^Commit,paths:[]string,refused:^string) -> (tree:st
         for d,k in diffs {
             if path_under(d.path,p) {picked[k],hit=true,true}
         }
-        if !hit {return {},refuse(refused,p,": the commit did not add, change or remove it: pick what its diff lists")}
+        if !hit {return {},{},refuse(refused,p,": the commit did not add, change or remove it: pick what its diff lists")}
     }
-    if !slice.contains(picked,false) {return {},refuse(refused,"every file the commit touched is picked: leave at least one to the second commit")}
+    if !slice.contains(picked,false) && (coded || !changed) {return {},{},refuse(refused,"every file the commit touched is picked: leave at least one to the second commit")}
 
     files:=make([dynamic]File,context.temp_allocator)
     tree_files(r.s,base,&files,context.temp_allocator) or_return
@@ -1102,13 +1146,13 @@ split_tree :: proc(r:^Repo,c:^Commit,paths:[]string,refused:^string) -> (tree:st
         case d.after.address=={}: if found {ordered_remove(&files,at)}
         case found: files[at]=after
         case:
-            if _,e:=inject_at(&files,at,after);e!=nil {return {},.Out_Of_Memory}
+            if _,e:=inject_at(&files,at,after);e!=nil {return {},{},.Out_Of_Memory}
         }
     }
     clash:[2]string
     tree,error=tree_build(r.s,files[:],clash=&clash)
     if error==.Invalid_Argument && clash[0]!="" {
-        return {},refuse(refused,clash[0]," and ",clash[1],": the first commit would hold a file and a folder of one name, or two names that differ only in case: pick both or neither")
+        return {},{},refuse(refused,clash[0]," and ",clash[1],": the first commit would hold a file and a folder of one name, or two names that differ only in case: pick both or neither")
     }
     return
 }
@@ -1119,7 +1163,8 @@ split_tree :: proc(r:^Repo,c:^Commit,paths:[]string,refused:^string) -> (tree:st
 // takes from it only the picked files over its parents' tree; the second, a
 // new commit on the first with no description, keeps its whole tree, and what
 // pointed at revision (children, heads, branches, workspaces) moves onto it.
-// Both keep its coauthors and attachments, with its author among the
+// The Nexus code goes as CODE_PATH is picked or not.
+// Both keep its coauthors and other attachments, with its author among the
 // coauthors when another key signs them. A working copy split this way keeps its files.
 // The second takes the commit's private files and the first its parents',
 // since no private path is picked. An Invalid_Argument says why in refused,
@@ -1127,19 +1172,20 @@ split_tree :: proc(r:^Repo,c:^Commit,paths:[]string,refused:^string) -> (tree:st
 commit_split :: proc(r:^Repo,revision:Revision,paths:[]string,description:Maybe(string)=nil,refused:^string=nil) -> (first,second:Revision,error:Error) {
     if len(paths)==0 {return {},{},refuse(refused,"no path picked: name the files or folders the first commit takes")}
     for p in paths {
-        if !path_valid(p) {return {},{},refuse(refused,p,PATH_REFUSED)}
+        if p!=CODE_PATH && !path_valid(p) {return {},{},refuse(refused,p,PATH_REFUSED)}
     }
     revision:=revision
     repo_enter_on(r,&revision) or_return
     defer repo_leave(r)
     c:=commit_get(r.s,revision,context.temp_allocator) or_return
-    tree:=split_tree(r,&c,paths,refused) or_return
+    tree,code:=split_tree(r,&c,paths,refused) or_return
 
     now:=time.now()._nsec
     tx:=tx_begin(r) or_return
     head:=c
     commit_sign_as(&head,&r.identity) or_return
     head.tree,head.written=tree,now
+    if commit_code_changed(r,&c) or_return {commit_code_set(r,&head,code) or_return}
     if d,given:=description.?;given {head.description=d}
     first=commit_put(r.s,&head,&r.identity) or_return
     parents:=[1]Revision{first}
@@ -1181,7 +1227,7 @@ commit_amend :: proc(r:^Repo,last:Revision,description:Maybe(string)) -> (amende
     c:=commit_get(r.s,last,context.temp_allocator) or_return
     if text,given:=description.?;given {c.description=text}
     c.tree,c.written=mine.tree,time.now()._nsec
-    commit_join(&c,&mine,commit_code(&c)) or_return // mine stands on c: its code is the later
+    commit_join(r,&c,&mine,commit_code_of(r,&c) or_return) or_return // mine stands on c: its code is the later
     commit_sign_as(&c,&r.identity) or_return
     tx:=tx_begin(r) or_return
     amended=commit_put(r.s,&c,&r.identity) or_return
@@ -1202,26 +1248,26 @@ tx_conflicted :: proc(tx:^Tx) -> (revision:Revision,error:Error) {
         for w in tx.view.workspaces {if w.revision==to[0] {continue next}}
         was:=commit_get(s,from,context.temp_allocator) or_return
         now:=commit_get(s,to[0],context.temp_allocator) or_return
-        before:=tree_totals(s,was.tree) or_return
-        after:=tree_totals(s,now.tree) or_return
-        if after.conflicts>before.conflicts {return from,.None}
+        before,after:=commit_conflicts(tx.r,&was) or_return,commit_conflicts(tx.r,&now) or_return
+        if after>before {return from,.None}
     }
     return
 }
 
-// Records tree as this workspace's working copy: what a snapshot writes. The
-// same revision when the tree did not change. A Snapshot is what the files
+// Records tree, and code when given, as this workspace's working copy: what a snapshot writes. The
+// same revision when neither changed. A Snapshot is what the files
 // hold; merged, a Files, is what they are to hold (workspace_snapshot). what,
 // when given, is the command that wrote them, whose own operation it is.
-commit_snapshot :: proc(r:^Repo,tree:store.Hash,merged:=false,what:="") -> (revision:Revision,error:Error) {
+commit_snapshot :: proc(r:^Repo,tree:store.Hash,merged:=false,what:="",code:Maybe(store.Hash)=nil) -> (revision:Revision,error:Error) {
     repo_enter(r) or_return
     defer repo_leave(r)
     working:=repo_working(r)
     if working=={} {return {},.Stale}
     c:=commit_get(r.s,working,context.temp_allocator) or_return
-    if c.tree==tree {return working,.None}
+    had:=commit_code_of(r,&c) or_return
+    if c.tree==tree && (code.? or_else had)==had {return working,.None}
     tx:=tx_begin(r) or_return
-    revision=commit_rewrite(&tx,working,nil,tree) or_return
+    revision=commit_rewrite(&tx,working,nil,tree,code) or_return
     switch {
     case what!="": tx_commit(&tx,.Rewrite,what) or_return
     case merged: tx_commit(&tx,.Files,"merge the files on disk") or_return
@@ -1424,42 +1470,23 @@ edits_since :: proc(tx:^Tx,was,mine:^Commit) -> Error {
     tree:=tree_merge3(&r.merger,was.tree,edited,c.tree) or_return
     same,attached:=tree==c.tree,c.attachments
     c.tree,c.written=tree,time.now()._nsec
-    commit_join(&c,mine,commit_code(was)) or_return
+    before:=commit_code_of(r,was) or_return
+    now:=code_hold(r.s,commit_code_of(r,mine) or_return,before) or_return
+    mine:=mine^
+    commit_code_set(r,&mine,now) or_return
+    commit_join(r,&c,&mine,before) or_return
     if same && slice.equal(c.attachments,attached) {return .None}
     commit_sign_as(&c,&r.identity) or_return
     return tx_rewrite(tx,at,commit_put(r.s,&c,&r.identity) or_return)
 }
 
-// The code a Nexus change attaches to c; zero: none.
-@(private)
-commit_code :: proc(c:^Commit) -> store.Hash {
-    for a in c.attachments {
-        if a.type==ATTACHED_NEXUS_CODE {return a.object}
-    }
-    return {}
-}
-
-// The code the first of parents that has any attaches; zero: none does.
-@(private)
-parents_code :: proc(s:^store.Store,parents:[]Revision) -> (code:store.Hash,error:Error) {
-    for p in parents {
-        c:=commit_get(s,p,context.temp_allocator) or_return
-        if code=commit_code(&c);code!={} {return}
-    }
-    return
-}
-
 // Gives c the coauthors and attachments of from, whose work it takes, in the
-// temp allocator. A commit has one code of Nexus: the one of the two that is
-// not base, what both come from, and Code_Apart when neither is.
+// temp allocator. A commit has one code of Nexus: what from did to base, the
+// code both come from, merged into that of c (code_merge3).
 @(private)
-commit_join :: proc(c,from:^Commit,base:store.Hash) -> Error {
-    code,theirs:=commit_code(c),commit_code(from)
-    switch {
-    case theirs=={} || theirs==code:
-    case code=={} || code==base: code=theirs
-    case theirs!=base: return .Code_Apart
-    }
+commit_join :: proc(r:^Repo,c,from:^Commit,base:store.Hash) -> Error {
+    ours:=commit_code_of(r,c) or_return
+    code:=code_merge3(r.s,base,ours,commit_code_of(r,from) or_return) or_return
     keys,ke:=slice.clone_to_dynamic(c.coauthors,context.temp_allocator)
     list,le:=slice.clone_to_dynamic(c.attachments,context.temp_allocator)
     if ke!=nil || le!=nil {return .Out_Of_Memory}
@@ -1467,14 +1494,12 @@ commit_join :: proc(c,from:^Commit,base:store.Hash) -> Error {
         if k==c.author || slice.contains(keys[:],k) || len(keys)==COAUTHORS_MAX {continue}
         if _,e:=append(&keys,k);e!=nil {return .Out_Of_Memory}
     }
-    #reverse for a,i in list {if a.type==ATTACHED_NEXUS_CODE {ordered_remove(&list,i)}}
-    if code!={} {attachment_add(&list,{ATTACHED_NEXUS_CODE,code}) or_return}
     for a in from.attachments {
         if a.type==ATTACHED_WIP || a.type==ATTACHED_NEXUS_CODE {continue} // what takes it is work that goes on, not a copy of it
         if _,e:=attachment_add(&list,a);e==.Out_Of_Memory {return e}
     }
     c.coauthors,c.attachments=keys[:],list[:]
-    return .None
+    return code==ours?.None:commit_code_set(r,c,code)
 }
 
 // Whether o only records what the files held.

@@ -697,3 +697,55 @@ push_reports_publication_after_concurrent_switch :: proc(t:^testing.T) {
     testing.expect(t,change.changed && strings.contains(reply,`"published":true`) && strings.contains(reply,`"branch":"main"`) &&
         strings.contains(reply,"kai pull") && !strings.contains(reply,"target_changed"),reply)
 }
+
+// The code nxc writes in the folder is a change like a file is, and a
+// declaration two branches changed is settled by its name.
+@(test)
+the_code_of_nexus_is_told_and_settled_by_name :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-cli-nexus")
+    if folder=="" {return}
+    path,root:=fmt.tprintf("%s/store",folder),fmt.tprintf("%s/work",folder)
+    os.make_directory_all(root)
+    testing.expect(t,os.write_entire_file(fmt.tprintf("%s/a.txt",root),transmute([]u8)string("one\n"))==nil)
+    code :: proc(t:^testing.T,root:string,tax,total:u8) -> store.Hash {
+        return vcs.nx_sample_write(t,root,{{name="shop",grouped=true,defs={{id=1,name="tax",does=tax},{id=2,name="total",does=total}}}})
+    }
+    command(t,path,{"init","--project",root})
+    command(t,path,{"commit","--project",root,"-m","text"})
+    first:=code(t,root,1,1)
+    says:=command(t,path,{"status","--project",root})
+    testing.expectf(t,strings.contains(says,"  A .kai/nx\n    A nx:shop"),"%s",says)
+    command(t,path,{"commit","--project",root,"-m","tree"})
+    command(t,path,{"branch","fast","--here","--project",root})
+    code(t,root,2,1)
+    says=command(t,path,{"diff","--project",root})
+    testing.expectf(t,strings.contains(says,"M .kai/nx\n  M nx:shop.tax"),"%s",says)
+    command(t,path,{"commit",".kai/nx","--project",root,"-m","fast"},expected=1) // all it changed
+    command(t,path,{"commit","--project",root,"-m","fast"})
+    command(t,path,{"switch","main","--project",root})
+    testing.expect_value(t,vcs.nx_sample_read(root),first)
+    code(t,root,3,1)
+    Report :: struct {
+        conflicts:int,
+        files:[]struct {path,change:string},
+        code:struct {root,before,change:string,here:bool,changes,conflicts:[]struct {path,module,name,id,change:string,sides:int}},
+    }
+    report:Report
+    json_says:=command(t,path,{"status","--json","--project",root})
+    testing.expect_value(t,json.unmarshal(transmute([]u8)json_says,&report,allocator=context.temp_allocator),nil)
+    x:=&report.code
+    testing.expectf(t,len(report.files)==1 && report.files[0].path==".kai/nx" && x.here && len(x.root)==64 && len(x.before)==64 && len(x.changes)==1 && x.changes[0].name=="tax","%s",json_says)
+    command(t,path,{"commit","--project",root,"-m","slow"})
+    says=command(t,path,{"merge","fast","--json","--project",root},expected=1)
+    testing.expectf(t,strings.contains(says,`"conflict_paths":["nx:shop.tax"]`),"%s",says)
+    report={}
+    json_says=command(t,path,{"status","--json","--project",root})
+    testing.expect_value(t,json.unmarshal(transmute([]u8)json_says,&report,allocator=context.temp_allocator),nil)
+    testing.expectf(t,report.conflicts==1 && len(x.conflicts)==1 && x.conflicts[0].path=="nx:shop.tax" && x.conflicts[0].sides==2,"%s",json_says)
+    says=command(t,path,{"resolve","--project",root})
+    testing.expectf(t,strings.contains(says,"nx:shop.tax (a declaration"),"%s",says)
+    command(t,path,{"resolve","nx:shop.tax","--ours","--project",root})
+    command(t,path,{"commit","--project",root,"-m","merged"})
+    says=command(t,path,{"status","--project",root})
+    testing.expectf(t,strings.contains(says,"no changes") && vcs.nx_sample_whole(t,root),"%s",says)
+}

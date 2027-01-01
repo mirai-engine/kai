@@ -345,14 +345,10 @@ uncommitted_code_of_a_nexus_change_goes_as_work :: proc(t:^testing.T) {
     b:Solo
     defer solo_close(&b)
     if !teamed_second(t,&y,&b) {return}
-    code_put :: proc(t:^testing.T,x:^Solo,text:string) -> vcs.Attachment {
-        record,_:=store.put(&x.s,transmute([]u8)text)
-        module,_:=vcs.folder_put(&x.s,{{name="m",kind=.File,address=record,size=u64(len(text)),files=1,id={0=1}}})
-        code,e:=vcs.folder_put(&x.s,{{name="m-main",kind=.Folder,address=module.address,size=module.size,files=1}})
-        testing.expect_value(t,e,vcs.Error.None)
-        return {vcs.ATTACHED_NEXUS_CODE,code.address}
+    code_put :: proc(t:^testing.T,x:^Solo,does:u8) -> vcs.Attachment {
+        return {vcs.ATTACHED_NEXUS_CODE,vcs.nx_sample_code(t,&x.s,{{name="main",defs={{id=1,name="f",does=does}}}})}
     }
-    code:=code_put(t,a,"a declaration")
+    code:=code_put(t,a,1)
     _,e:=snapshot_authored(&a.p.workspace,nil,{code})
     testing.expect_value(t,e,vcs.Error.None)
     for _ in 0..<2 {
@@ -366,8 +362,9 @@ uncommitted_code_of_a_nexus_change_goes_as_work :: proc(t:^testing.T) {
         c,_:=vcs.commit_get(&b.s,vcs.repo_working(&b.p.workspace.repo),context.temp_allocator)
         testing.expectf(t,len(c.attachments)==1 && c.attachments[0]==code,"%v",c.attachments)
     }
-    // Both changed it since: nothing is taken, and it is said.
-    later:=code_put(t,a,"another declaration")
+    testing.expect_value(t,vcs.nx_sample_read(b.root),code.object)
+    // Both have one of their own for it since: a conflict in the declaration, which a side settles.
+    later:=code_put(t,a,2)
     w:=&a.p.workspace
     c,_:=vcs.commit_get(&a.s,vcs.repo_working(&w.repo),context.temp_allocator)
     c.attachments={later}
@@ -379,9 +376,13 @@ uncommitted_code_of_a_nexus_change_goes_as_work :: proc(t:^testing.T) {
     vcs.repo_leave(&w.repo)
     _,_,e=wip_push(&a.p,&a.m)
     testing.expectf(t,e==.None,"push: %s",a.m.why)
-    before:=vcs.repo_working(&b.p.workspace.repo)
-    _,e=wip_pull(&b.p,&b.m,"Ana@laptop",nil)
-    testing.expectf(t,e==.Code_Apart && strings.contains(b.m.why,"Nexus") && vcs.repo_working(&b.p.workspace.repo)==before,"%v %s",e,b.m.why)
+    pulled:Pulled
+    pulled,e=wip_pull(&b.p,&b.m,"Ana@laptop",nil)
+    testing.expectf(t,e==.None && pulled.conflicts==1,"%v %v %s",e,pulled,b.m.why)
+    list:=make([dynamic]Conflict_View,context.temp_allocator)
+    why:string
+    n,re:=resolve(&b.p.workspace,b.p.host,{file="nx:main.f",whole=.Theirs},&list,&why)
+    testing.expectf(t,re==.None && n==1 && len(list)==0 && vcs.nx_sample_read(b.root)==later.object,"%v %s",re,why)
 }
 
 // A machine is named by the start of its key though the team lists it, and

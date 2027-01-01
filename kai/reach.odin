@@ -297,6 +297,9 @@ span_checkout :: proc(s:^store.Store,r:^Span,revision:Revision) -> Error {
     return .None
 }
 
+// Walks the Nexus code root alone (codes_read), which a checkout reads too.
+span_code :: proc(s:^store.Store,r:^Span,root:store.Hash) {span_item(s,r,{root,.Folder},true)}
+
 @(private)
 span_tree :: proc(s:^store.Store,r:^Span,root:store.Hash,collect:bool) {
     span_item(s,r,{root,.Folder},collect)

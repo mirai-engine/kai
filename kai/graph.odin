@@ -17,6 +17,8 @@ Graph_Index :: struct {
     generation:[dynamic]u32,
     commit_id:[dynamic]Commit_Id,
     trees:[dynamic]store.Hash,
+    codes:[dynamic]store.Hash, // the Nexus code of each, its own or that of its parents (repo_code)
+    apart:[dynamic]bool,       // it says none and its parents have several, still to be merged
     lookup:map[Revision]u32,
 }
 
@@ -27,6 +29,8 @@ graph_init :: proc(g:^Graph_Index,allocator:=context.allocator) {
     g.generation=make([dynamic]u32,allocator)
     g.commit_id=make([dynamic]Commit_Id,allocator)
     g.trees=make([dynamic]store.Hash,allocator)
+    g.codes=make([dynamic]store.Hash,allocator)
+    g.apart=make([dynamic]bool,allocator)
     g.lookup=make(map[Revision]u32,allocator)
 }
 
@@ -37,6 +41,8 @@ graph_destroy :: proc(g:^Graph_Index) {
     delete(g.generation)
     delete(g.commit_id)
     delete(g.trees)
+    delete(g.codes)
+    delete(g.apart)
     delete(g.lookup)
     g^={}
 }
@@ -69,9 +75,15 @@ graph_extend :: proc(g:^Graph_Index,s:^store.Store,heads:[]Revision) -> Error {
         pop(&stack)
         generation:u32=1
         first:=u32(len(g.parents))
+        code:=commit_code(&c)
+        said,apart:=code!={},false
         for p in c.parents {
             index,found:=g.lookup[p]
             if !found {return .Corrupt} // a cycle: a parent not indexed after its own walk
+            if theirs:=g.codes[index];!said && (theirs!={} || g.apart[index]) {
+                apart||=g.apart[index] || code!={} && code!=theirs
+                code=theirs
+            }
             generation=max(generation,g.generation[index]+1)
             if _,e:=append(&g.parents,index);e!=nil {return .Out_Of_Memory}
         }
@@ -81,7 +93,9 @@ graph_extend :: proc(g:^Graph_Index,s:^store.Store,heads:[]Revision) -> Error {
         _,e3:=append(&g.generation,generation)
         _,e4:=append(&g.commit_id,c.id)
         _,e5:=append(&g.trees,c.tree)
-        if e1!=nil || e2!=nil || e3!=nil || e4!=nil || e5!=nil {return .Out_Of_Memory}
+        _,e6:=append(&g.codes,code)
+        _,e7:=append(&g.apart,apart)
+        if e1!=nil || e2!=nil || e3!=nil || e4!=nil || e5!=nil || e6!=nil || e7!=nil {return .Out_Of_Memory}
         if _,e:=map_insert(&g.lookup,top.revision,index);e!=nil {return .Out_Of_Memory}
     }
     return .None

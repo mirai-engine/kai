@@ -50,6 +50,26 @@ Row_Report :: struct {
     text:string,
 }
 
+// What a commit did to the Nexus code it attaches, a row per module or declaration.
+Code_Report :: struct {
+    root,before:string,   // the addresses of its code and of its parents', "" for none
+    change:string,        // as of a file
+    here:bool,            // false: the server holds part of it, and there are no rows
+    changes:[]Code_Row_Report,
+    conflicts:[]Code_Conflict_Report,
+}
+
+Code_Row_Report :: struct {
+    module,name,id:string, // name and id: "" of a module that came, went or changed its files or its imports
+    change:string,         // added, removed, modified, conflict, or shown: only its names, its comments or its place changed
+}
+
+Code_Conflict_Report :: struct {
+    path:string,          // what kai resolve takes
+    module,name,id:string,
+    sides:int,
+}
+
 Status_Report :: struct {
     store,account,revision,shared_revision:string,
     remote_checked,offline:bool,
@@ -61,7 +81,8 @@ Status_Report :: struct {
     branch:string,        // "" on none
     working:Commit_Report,
     files:[]File_Report,
-    conflicts:u32,        // files
+    conflicts:u32,        // files and declarations
+    code:Maybe(Code_Report) `json:"code,omitempty"`, // when the working copy changed it or it holds a conflict
     sync:string,          // offline/unverified unless compared with confirmed shared history
     shared:string,        // the team's branch that says it, "" in no team
     left_out:[]Left_Out_Report, // what Kai cannot version
@@ -75,6 +96,7 @@ Left_Out_Report :: struct {
 Diff_Report :: struct {
     commit,revision:string,
     files:[]File_Report,
+    code:Maybe(Code_Report) `json:"code,omitempty"`,
 }
 
 Operation_Report :: struct {
@@ -228,6 +250,23 @@ file_detail_report :: proc(x:Changed,d:^File_Detail,rows:bool,allocator:=context
     return
 }
 
+// The report of what revision did to its Nexus code; none when nothing.
+code_report :: proc(w:^vcs.Workspace,revision:vcs.Revision,allocator:=context.temp_allocator) -> (report:Maybe(Code_Report),error:vcs.Error) {
+    mark,rows,held,here:=code_changes(w,revision) or_return
+    if mark==0 {return nil,.None}
+    r:=&w.repo
+    c:=vcs.commit_get(r.s,revision,context.temp_allocator) or_return
+    out:=Code_Report{change=file_report({mark=mark}).change,here=here}
+    before,code,_:=vcs.commit_codes(r,&c) or_return
+    out.root,out.before=revision_text(code,allocator),revision_text(before,allocator)
+    list:=make([dynamic]Code_Row_Report,0,len(rows),allocator)
+    for x in rows {append(&list,Code_Row_Report{clone(x.module,allocator) or_return,clone(x.name,allocator) or_return,clone(x.id,allocator) or_return,x.mark=='P'?"shown":file_report({mark=x.mark}).change})}
+    conflicts:=make([dynamic]Code_Conflict_Report,0,len(held),allocator)
+    for x in held {append(&conflicts,Code_Conflict_Report{clone(x.path,allocator) or_return,clone(x.module,allocator) or_return,clone(x.name,allocator) or_return,clone(x.id,allocator) or_return,x.sides})}
+    out.changes,out.conflicts=list[:],conflicts[:]
+    return out,.None
+}
+
 // A caller may have refreshed before opening the workspace (CLI). Other
 // callers get one fresh check per query, never a previous query's success.
 @(private)
@@ -254,6 +293,7 @@ status_report :: proc(p:^Project,t:^remote.Machine,allocator:=context.temp_alloc
     files:=make([dynamic]File_Report,0,len(rows),allocator)
     for x in rows {append(&files,file_report(x))}
     report.files=files[:]
+    report.code=code_report(w,st.revision,allocator) or_return
     identity_report(p,t,&report,allocator) or_return
     if report.sync!="unlinked" {report.shared=report.branch}
     report.left_out=left_out_report(w.skipped[:],allocator) or_return
@@ -300,7 +340,7 @@ branch_report :: proc(p:^Project,t:^remote.Machine,allocator:=context.temp_alloc
     }
     report.shared=given[:]
     c:=vcs.commit_get(w.repo.s,vcs.repo_working(&w.repo),context.temp_allocator) or_return
-    report.conflicts=(vcs.tree_totals(w.repo.s,c.tree) or_return).conflicts
+    report.conflicts=vcs.commit_conflicts(&w.repo,&c) or_return
     identity_report(p,t,&report,allocator) or_return
     return
 }

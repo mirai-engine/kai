@@ -34,6 +34,7 @@ Resolve_Whole :: enum u8 {Fields,Ours,Theirs}
 Conflict_View :: struct {
     path:string,
     asset:bool, // its fields resolve one by one; else a side whole, or edited by hand and marked
+    code:bool,  // no file: a declaration of the Nexus code (vcs.Code_Conflict), which takes a side whole or is edited with nxc
     fields:[]Field_Conflict,
 }
 
@@ -46,7 +47,33 @@ conflicts :: proc(w:^vcs.Workspace,host:Host,out:^[dynamic]Conflict_View,allocat
         view.fields=fields[:]
         if _,e:=append(out,view);e!=nil {return .Out_Of_Memory}
     }
+    for x in code_held(w) or_return {
+        if _,e:=append(out,Conflict_View{path=strings.clone(x.path,allocator),code=true});e!=nil {return .Out_Of_Memory}
+    }
     return .None
+}
+
+// The declarations of the Nexus code of the working copy in conflict, in the temp allocator.
+@(private)
+code_held :: proc(w:^vcs.Workspace) -> (held:[]vcs.Code_Conflict,error:vcs.Error) {
+    if w.code_conflicts==0 {return}
+    r:=&w.repo
+    c:=vcs.commit_get(r.s,vcs.repo_working(r),context.temp_allocator) or_return
+    list:=make([dynamic]vcs.Code_Conflict,context.temp_allocator)
+    vcs.code_conflicts(r.s,vcs.commit_code_of(r,&c) or_return,&list) or_return
+    return list[:],.None
+}
+
+// Settles with one side whole the declarations path names: one by its name or
+// its DefId after vcs.CODE_PREFIX, or every one at vcs.CODE_PATH.
+@(private="file")
+code_take :: proc(w:^vcs.Workspace,path:string,whole:Resolve_Whole) -> (resolved:int,error:vcs.Error) {
+    ids:=make([dynamic]string,context.temp_allocator)
+    for x in code_held(w) or_return {
+        if path==vcs.CODE_PATH || path==x.path || path[min(len(path),len(vcs.CODE_PREFIX)):]==x.id {append(&ids,x.id)}
+    }
+    if len(ids)==0 {return 0,.Invalid_Argument}
+    return len(ids),vcs.workspace_code_resolve(w,ids[:],whole==.Theirs,strings.concatenate({"resolve ",path},context.temp_allocator))
 }
 
 // What a resolve is asked. Nothing lists every file in conflict and a file
@@ -82,12 +109,31 @@ resolve :: proc(w:^vcs.Workspace,host:Host,ask:Resolve,out:^[dynamic]Conflict_Vi
     }
     if ask.all {
         if resolved,error=conflicts_take(w,host,ask.whole);error!=.None {why^=resolve_why(w,error,"a file in conflict")}
+        if error==.None && w.code_conflicts>0 {
+            n:int
+            if n,error=code_take(w,vcs.CODE_PATH,ask.whole);error!=.None {why^=resolve_why(w,error,vcs.CODE_PATH)}
+            resolved+=n
+        }
+    } else if ask.file==vcs.CODE_PATH || strings.has_prefix(ask.file,vcs.CODE_PREFIX) {
+        switch {
+        case ways==0:
+            for x in code_held(w) or_return {
+                if ask.file==vcs.CODE_PATH || ask.file==x.path || ask.file[len(vcs.CODE_PREFIX):]==x.id {append(out,Conflict_View{path=x.path,code=true})}
+            }
+            if len(out)>0 {return 0,.None}
+            error=.Invalid_Argument
+        case ask.whole==.Fields:
+            why^=fmt.tprintf("%s is a declaration: take a side whole with --ours or --theirs, or write it again with nxc",ask.file)
+            return 0,.Invalid_Argument
+        case: resolved,error=code_take(w,ask.file,ask.whole)
+        }
+        if error==.Invalid_Argument {why^=fmt.tprintf("%s is not in conflict: a resolve of no file lists what is",ask.file)} else if error!=.None {why^=resolve_why(w,error,ask.file)}
     } else if ask.file!="" {
         listed:=make([dynamic]Conflict_View,context.temp_allocator)
         conflicts(w,host,&listed,allocator) or_return
         at:=-1
         for c,i in listed {
-            if c.path==ask.file {at=i}
+            if !c.code && c.path==ask.file {at=i}
         }
         switch {
         case at<0 && ask.mark && held: // the snapshot recorded the edit that resolved it

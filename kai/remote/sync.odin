@@ -405,9 +405,10 @@ fetch_objects :: proc(l:^Session,s:^store.Store,repo:kai.Repo_Id,roots:[]store.H
 // reads; the members of the team that lock its files bring part of them. held:
 // revisions whose files are here already, whose trees are not looked at again;
 // only: the paths of a partial workspace (kai.only_holds), whose files alone come.
-fetch_files :: proc(l:^Session,s:^store.Store,repo:kai.Repo_Id,revision:kai.Revision,held:[]kai.Revision={},only:[]string={}) -> kai.Error {
+// codes: the Nexus code that comes with them (kai.codes_read).
+fetch_files :: proc(l:^Session,s:^store.Store,repo:kai.Repo_Id,revision:kai.Revision,held:[]kai.Revision={},only:[]string={},codes:[]store.Hash={}) -> kai.Error {
     // What an admin removed for good no server has: a checkout leaves it out.
-    lacking:=files_lacking(s,revision,held,only,obliterated(s,repo)) or_return
+    lacking:=files_lacking(s,revision,held,only,obliterated(s,repo),codes) or_return
     if len(lacking)==0 {return .None}
     return fetch_objects(l,s,repo,lacking,revision)
 }
@@ -465,8 +466,8 @@ machine_tombstones :: proc(t:^Machine,repo:kai.Repo_Id) -> kai.Tombstones {
 
 // The files of revision's tree that are not whole in s, but those of gone
 // (sorted), removed for good, in the temp allocator: none when a checkout of
-// it reads nothing from a server.
-files_lacking :: proc(s:^store.Store,revision:kai.Revision,held:[]kai.Revision={},only:[]string={},gone:[]store.Hash={}) -> (lacking:[]store.Hash,error:kai.Error) {
+// it reads nothing from a server. codes: the Nexus code it reads too.
+files_lacking :: proc(s:^store.Store,revision:kai.Revision,held:[]kai.Revision={},only:[]string={},gone:[]store.Hash={},codes:[]store.Hash={}) -> (lacking:[]store.Hash,error:kai.Error) {
     // One read of the root for the pass, not one per file it misses.
     index:=store.read_index(s)
     s:=&index
@@ -483,6 +484,7 @@ files_lacking :: proc(s:^store.Store,revision:kai.Revision,held:[]kai.Revision={
     } else {
         kai.span_paths(s,&span,revision,only) or_return
     }
+    for code in codes {kai.span_code(s,&span,code)}
     if len(span.missing)>0 {return nil,.Missing}
     out:=make([dynamic]store.Hash,context.temp_allocator)
     scratch:=kai.scratch_make()

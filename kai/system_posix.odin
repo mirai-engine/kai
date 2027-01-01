@@ -59,6 +59,26 @@ lock_take :: proc(path:string) -> (lock:Lock,error:Error) {
     return {file},.None
 }
 
+// The lock another program takes on the folder at path itself.
+@(private)
+folder_lock :: proc(path:string) -> (lock:Lock,error:Error) {
+    folder,e:=os.open(path)
+    if e!=nil {return {},.Io}
+    if !flock_exclusive(os.fd(folder)) {
+        os.close(folder)
+        return {},.Locked
+    }
+    return {folder},.None
+}
+
+// Gives the file at from the name to as well, where it is on the same volume.
+@(private)
+file_link :: proc(from,to:string) -> bool {
+    a,ea:=strings.clone_to_cstring(from,context.temp_allocator)
+    b,eb:=strings.clone_to_cstring(to,context.temp_allocator)
+    return ea==nil && eb==nil && posix.link(a,b)==.OK
+}
+
 @(private)
 lock_release :: proc(lock:^Lock) {
     if lock.file==nil {return}
